@@ -443,7 +443,7 @@ function compileShader(gl, type, source) {
 /**
  * WebGL2 presenter: uploads the raw XRGB crop into a texture and draws a
  * full-screen quad. `desynchronized` lets Chromium bypass the compositor queue
- * (W2); when the attribute is not honoured this is still a cheaper present path
+ *; when the attribute is not honoured this is still a cheaper present path
  * than `putImageData` on some GPUs. Returns null when WebGL2 is unavailable.
  */
 function createWebglPresenter(canvas, crop) {
@@ -571,9 +571,9 @@ export async function load(config) {
         canvas.style.imageRendering = opts.renderFilter === 'pixelated' ? 'pixelated' : 'auto';
     }
     // A frame sink (main-thread blit path) needs ImageData every frame, so it
-    // always uses the 2D path. Otherwise try WebGL2 first (W2), then 2D.
+    // always uses the 2D path. Otherwise try WebGL2 first, then 2D.
     const frameSink = config.presentFrame;
-    // W2 measurement result: the WebGL2/2d-desync tiers did not beat plain 2D on
+    // Measurement result: the WebGL2/2d-desync tiers did not beat plain 2D on
     // macOS Chrome or the A55, so 'auto' is no longer the default. `auto` keeps
     // the trial order (WebGL2-desync -> 2D-desync -> 2D) for experiments.
     const requestedRenderer = config.renderer ?? '2d';
@@ -700,7 +700,7 @@ export async function load(config) {
                 throw new Error('geolith: auxiliary BIOS (neocdz.zip) load failed');
         }
         if (vfsDisc) {
-            // B1: read the cue/tracks directly from the host's File/Blob objects via
+            // Read the cue/tracks directly from the host's File/Blob objects via
             // FileReaderSync. Nothing is staged into MEMFS and the image never has
             // to fit in the wasm heap.
             const discPath = normalizeVfsPath(vfsDisc.discPath);
@@ -982,7 +982,7 @@ export async function load(config) {
     globalThis.addEventListener('pointerdown', resumeAudio);
     globalThis.addEventListener('keydown', resumeAudio);
     // ------------------------------------------------------------ main loop
-    // Audio-clock deadline pacer (LATENCY.md §5.2): `AudioContext.currentTime`
+    // Audio-clock deadline pacer: `AudioContext.currentTime`
     // is the frame deadline, not a buffer-feedback loop. Prefill 2 frames
     // (~34 ms) instead of the old ~90 ms queue and adapt to 3 after the first
     // underrun. Catch-up is capped at 2 frames so a stall cannot inject a

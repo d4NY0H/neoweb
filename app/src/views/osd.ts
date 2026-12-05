@@ -1,7 +1,7 @@
 /**
  * On-screen touch controls (OSD).
  *
- * Layout follows docs/OSD.md and the player redesign: one circular 8-way
+ * Layout: one circular 8-way
  * d-pad under the left thumb, an AES-style A/B/C/D arc under the right thumb,
  * Select/Start in the bottom corners and a small utility cluster (fullscreen,
  * menu, close). The controls live in reserved rails (landscape) or the bottom

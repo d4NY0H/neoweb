@@ -10,7 +10,7 @@
  * `import.meta.env.DEV`, which Vite folds to `false`.
  *
  * Usage (serve fixtures through the dev server, e.g. with a local symlink
- * `app/public/fixtures` — see docs/TESTING.md):
+ * `app/public/fixtures` — see docs/DEVELOPMENT.md):
  *
  *   http://localhost:5173/?fixture=cd-small
  *   http://localhost:5173/?fixtureRom=/fixtures/cd-small/game.cue

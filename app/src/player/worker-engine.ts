@@ -1,5 +1,5 @@
 /**
- * Main-thread proxy for the emulator worker (B0).
+ * Main-thread proxy for the emulator worker.
  *
  * Owns the OffscreenCanvas transfer, the main-thread AudioContext + SAB ring
  * sink, the keyboard/gamepad relay and the worker lifecycle. The SDK itself
@@ -32,7 +32,7 @@ export interface WorkerEngineConfig {
   jsUrl: string;
   wasmUrl: string;
   assets: WorkerEngineAssets;
-  /** Loose disc files for the B1 VFS path (worker only). */
+  /** Loose disc files for the VFS path (worker only). */
   vfs?: { discPath: string; files: Map<string, Blob> };
   /**
    * `offscreen` (default): transfer the canvas, the worker draws straight into
@@ -41,7 +41,7 @@ export interface WorkerEngineConfig {
    * transferred OffscreenCanvas reliably.
    */
   presentation?: 'offscreen' | 'main';
-  /** Present-path hint passed to the SDK (`?renderer=`, W2 A/B runs). */
+  /** Present-path hint passed to the SDK (`?renderer=`, A/B runs). */
   renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
   options: { system: GeolithSystem; region: 'us' };
   storageNamespace?: string;
@@ -136,7 +136,7 @@ export class WorkerEngine implements GeolithEngine {
   /** Transfer the canvas (or frame ring) + assets and wait for the worker. */
   async init(config: WorkerEngineConfig): Promise<void> {
     // The worker-side SDK cannot touch element styles; the engine default is
-    // pixelated (docs/OSD.md E4), so set it before the canvas leaves this thread.
+    // pixelated, so set it before the canvas leaves this thread.
     this.canvas.style.imageRendering = 'pixelated';
     const mainPresentation = this.presentation === 'main';
     const offscreen = mainPresentation ? null : this.canvas.transferControlToOffscreen();

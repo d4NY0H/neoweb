@@ -60,7 +60,7 @@ type WorkerInMessage =
        */
       presentation?: 'offscreen' | 'main';
       frameSab?: SharedArrayBuffer;
-      /** Present-path hint (`?renderer=`): WebGL2 vs 2D fallback (W2). */
+      /** Present-path hint (`?renderer=`): WebGL2 vs 2D fallback. */
       renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
     }
   | { type: 'pad'; port: number; mask: number }

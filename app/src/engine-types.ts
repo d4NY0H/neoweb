@@ -44,7 +44,7 @@ export const SYSTEM_LABELS: Readonly<Record<GeolithSystem, string>> = {
   cdu: 'CD Universe BIOS (experimental)',
 };
 
-/** Which MAME BIOS zip the selected system expects (from engine/README.md). */
+/** Which MAME BIOS zip the selected system expects. */
 export const SYSTEM_BIOS_HINTS: Readonly<Record<GeolithSystem, string>> = {
   uni: 'neogeo.zip containing the Universe BIOS (uni-bios_4_0.rom)',
   mvs: 'neogeo.zip',
@@ -96,9 +96,9 @@ export interface GeolithEngineConfig {
   canvasEl: HTMLCanvasElement;
   assets: GeolithAssets;
   options?: GeolithOptions;
-  /** Loose disc files for the worker VFS path (B1). */
+  /** Loose disc files for the worker VFS path. */
   vfs?: GeolithVfsDisc;
-  /** Present-path hint (`?renderer=`, W2 A/B runs). */
+  /** Present-path hint (`?renderer=`, A/B runs). */
   renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
   onEvent?: (event: GeolithEngineEvent) => void;
 }

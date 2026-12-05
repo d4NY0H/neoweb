@@ -1,5 +1,5 @@
 /**
- * Video frame ring for worker → main-thread presentation (K1).
+ * Video frame ring for worker → main-thread presentation.
  *
  * A transferred `OffscreenCanvas` is the zero-copy path (Chromium). WebKit
  * does not reliably composite worker-drawn content into a transferred canvas

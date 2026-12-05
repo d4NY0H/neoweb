@@ -540,7 +540,7 @@ KEEPALIVE int geowasm_disc_unzip(void *data, size_t size) {
 
 /* ------------------------------------------------------- VFS (disc files)
 
-   B1: the host installs synchronous file callbacks backed by the user's
+   The host installs synchronous file callbacks backed by the user's
    File/Blob objects (FileReaderSync in a worker). The core reads the cue and
    tracks through geo_vfs_*; nothing is staged into MEMFS. Paths are virtual
    ("/disc/game.cue") and resolved by the host table. */
@@ -804,7 +804,7 @@ KEEPALIVE uint8_t* geowasm_frame_rgba(int x, int y, int w, int h) {
 }
 
 /* Pointer to the visible crop origin of the raw XRGB8888 buffer, for hosts
-   that upload it straight into a WebGL texture (W2). The row stride is
+   that upload it straight into a WebGL texture. The row stride is
    geowasm_frame_pitch() bytes; the shader swizzles BGR -> RGB. */
 KEEPALIVE uint8_t* geowasm_frame_xrgb(int x, int y) {
     return (uint8_t*)&vbuf[y * LSPC_WIDTH + x];

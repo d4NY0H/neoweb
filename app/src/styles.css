@@ -527,7 +527,7 @@ code {
 /* No persistent chrome bar: the stage fills the viewport and every action
    lives in the OSD (rails/bottom band) or the transient options menu. The
    stage grid keeps the picture in the middle column, so controls never cover
-   it. Tokens follow docs/OSD.md §4.1. */
+   it. */
 
 .nw-player {
   --nw-bg-2: #050506;

@@ -9,7 +9,7 @@
  * the picture and pauses the emulator while it is open.
  *
  * Engine artifacts are served statically from `public/engine/` and loaded with
- * a dynamic `import()` (main thread) or a module worker (B0).
+ * a dynamic `import()` (main thread) or a module worker.
  */
 
 import {
@@ -648,7 +648,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       engineMode = useWorker ? 'worker' : 'main';
       log(useWorker ? 'starting worker engine' : 'starting main-thread engine');
 
-      // Discs are only ever streamed (D17): without the worker there is no
+      // Discs are only ever streamed: without the worker there is no
       // FileReaderSync, and unpacking an image into memory is not an option.
       if (isCdSystem(state.system) && !useWorker) {
         throw new Error(
@@ -718,8 +718,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         ...(debugLog ? { logLevel: debugLog } : {}),
       };
 
-      // Present path for W2 A/B runs: `?renderer=webgl2|2d-desync|auto` opts in
-      // to an experimental tier. The default is the plain 2D path: the W2
+      // Present path for A/B runs: `?renderer=webgl2|2d-desync|auto` opts in
+      // to an experimental tier. The default is the plain 2D path: the
       // tiers showed no measurable win on macOS Chrome or the A55, and plain 2D
       // avoids any desynchronized-canvas tearing risk.
       const forcedRenderer = new URLSearchParams(location.search).get('renderer');
@@ -734,7 +734,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       if (useWorker) {
         // A transferred OffscreenCanvas is the zero-copy path and works in
         // every engine we tested, including real Safari on iPad/iPhone-class
-        // hardware (K1); it is the default everywhere. Playwright's WebKit
+        // hardware; it is the default everywhere. Playwright's WebKit
         // build does not composite it, so automation uses `?present=main`,
         // which blits frames from a SAB ring on the main thread.
         const forcedPresentation = new URLSearchParams(location.search).get('present');

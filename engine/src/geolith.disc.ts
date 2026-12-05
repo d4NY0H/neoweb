@@ -192,7 +192,7 @@ function compressionLabel(method: number): string {
 /**
  * Stream one member's uncompressed bytes. Only `store` and `deflate` are
  * supported (the two methods every normal re-pack uses); bzip2/lzma get a
- * targeted re-pack error instead of a silent skip (D10).
+ * targeted re-pack error instead of a silent skip.
  */
 export function zipEntryStream(
   zip: Uint8Array,
@@ -223,7 +223,7 @@ export function zipEntryStream(
   }
   throw new ZipFormatError(
     `zip: member "${entry.name}" uses ${compressionLabel(entry.method)} compression, ` +
-      'which is not supported (D10) — re-pack with `zip -0` (store) or deflate',
+      'which is not supported — re-pack with `zip -0` (store) or deflate',
   );
 }
 

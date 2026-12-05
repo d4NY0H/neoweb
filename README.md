@@ -1,35 +1,103 @@
 # neoweb
 
-Neo Geo AES/MVS/CD emulator that runs entirely in your browser, powered by the
-[Geolith](https://gitlab.com/jgemu/geolith) core compiled to WebAssembly.
+A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
+and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) core
+compiled to WebAssembly.
 
-No games or BIOS files are included. Files you pick are read locally and never
-uploaded; only use dumps you are allowed to use.
+**Play:** https://d4ny0h.github.io/neoweb/
 
-**Try it:** https://d4ny0h.github.io/neoweb/
+<img src="media/screenshot.png" alt="neoweb start page" width="720">
 
-## Supported files
+No games or BIOS files are included. The files you pick are read locally and
+never uploaded. Only use dumps you are allowed to use.
+
+## What you need
 
 | What | Files |
 |---|---|
-| Cartridge | `.neo` |
-| CD | a `.cue` selected together with all its tracks (`.bin`/`.img`, `.iso`, `.wav`, `.flac`), or one `.chd` |
-| BIOS | MAME-format zip (`neogeo.zip`, `aes.zip`, `neocd.zip`, `neocdz.zip`) |
+| Cartridge game | one `.neo` file (TerraOnion NeoSD format) |
+| CD game | the `.cue` **together with all its tracks** (`.bin`/`.img`, `.iso`, `.wav`, `.flac`), or one `.chd` |
+| BIOS | MAME-format zip, see below |
 
-Zipped disc images have to be unpacked first.
+| System | BIOS | Second BIOS |
+|---|---|---|
+| MVS | `neogeo.zip` | |
+| Universe BIOS | `neogeo.zip` containing `uni-bios_4_0.rom` | |
+| AES | `aes.zip` | |
+| CDZ | `neocdz.zip` | |
+| CD front / top loader | `neocd.zip` | `neocdz.zip` |
+| The Irritating Maze | `neogeo.zip` | `irrmaze.zip` |
 
-## Develop
+Zipped disc images have to be unpacked first. A `.chd` is the most convenient
+CD format: one file and much smaller (`chdman createcd -i game.cue -o game.chd`).
+
+CD games are streamed from your files while you play; they are never loaded
+into memory as a whole.
+
+## Playing
+
+1. Choose the game in the **ROM** row. For a CD in `.cue` form, select all its
+   files at once (on iOS: tap one file, then *Select All*).
+2. Choose the BIOS zip, and the system under *Hardware* if needed.
+3. Press **Start in fullscreen** or **Start windowed**.
+
+Touch controls appear on phones and tablets. Gamepads work out of the box.
+
+| | Player 1 | Player 2 |
+|---|---|---|
+| Directions | Arrow keys | I / K / J / L |
+| A / B / C / D | Z / X / C / V | G / H / B / N |
+| Start | 1 | 2 |
+| Select | 3 | 4 |
+| Coin | 5 | 6 |
+
+Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
+fullscreen, `` ` `` shows or hides the touch controls. On touch screens a
+two-finger tap opens the menu.
+
+## Browsers
+
+Current Safari (iOS, iPadOS, macOS), Chrome (Android, desktop) and other modern
+browsers. CD games need a cross-origin isolated page for the worker engine; on
+GitHub Pages a small service worker takes care of that and reloads the page once
+on the first visit.
+
+## Build it yourself
+
+Needs Node.js 20.19 or newer.
 
 ```sh
 npm --prefix app install
-npm --prefix engine install   # engine type definitions, needed by the build
-npm run dev
-npm run build
+npm --prefix engine install   # engine type definitions
+npm run dev                   # development server
+npm run build                 # static site in app/dist/
 ```
 
-The engine artifacts are committed in `app/public/engine/`; rebuilding them
-needs Emscripten (`npm run engine:build`, `npm run engine:sync-artifacts`).
+The compiled engine is committed in `app/public/engine/`. Rebuilding it needs
+Emscripten:
 
-MIT licensed, see [`LICENSE`](LICENSE). The engine wrapper is based on
-[wasm-gaming/geolith-wasm](https://github.com/wasm-gaming/geolith-wasm).
-Third-party notices: [`app/public/licenses.txt`](app/public/licenses.txt).
+```sh
+npm run engine:build
+npm run engine:sync-artifacts
+```
+
+If you host the build yourself, send `Cross-Origin-Opener-Policy: same-origin`
+and `Cross-Origin-Embedder-Policy: require-corp`, or rely on the included
+service worker (HTTPS required).
+
+## Layout
+
+- `app/`: the web app (TypeScript and Vite, no framework)
+- `engine/`: the Geolith core build, a small C shim and a TypeScript SDK
+- `LICENSES/`: third-party license texts
+
+## Credits and license
+
+- [Geolith](https://gitlab.com/jgemu/geolith) by Rupert Carmichael
+  (BSD-3-Clause); Neo Geo CD support contributed by Romain Tisserand.
+- The engine wrapper is based on
+  [wasm-gaming/geolith-wasm](https://github.com/wasm-gaming/geolith-wasm) (MIT).
+- All third-party notices: [`app/public/licenses.txt`](app/public/licenses.txt).
+
+neoweb is [MIT licensed](LICENSE). Neo Geo, AES, MVS, CD and CDZ are trademarks
+of SNK; this project is not affiliated with SNK.

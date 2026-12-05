@@ -12,7 +12,7 @@ import { defineConfig, type Plugin } from 'vite';
  */
 /**
  * Cross-origin isolation is required for SharedArrayBuffer, which the worker
- * engine uses for its audio ring (docs/MOBILE-CD.md B0 / LATENCY.md §5.4).
+ * engine uses for its audio ring.
  * Without these headers the app falls back to the main-thread engine.
  */
 const isolationHeaders = {
