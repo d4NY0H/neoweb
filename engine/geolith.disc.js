@@ -161,7 +161,7 @@ function compressionLabel(method) {
 /**
  * Stream one member's uncompressed bytes. Only `store` and `deflate` are
  * supported (the two methods every normal re-pack uses); bzip2/lzma get a
- * targeted re-pack error instead of a silent skip (D10).
+ * targeted re-pack error instead of a silent skip.
  */
 export function zipEntryStream(zip, entry) {
     if (entry.flags & 1)
@@ -188,7 +188,7 @@ export function zipEntryStream(zip, entry) {
         return source().pipeThrough(inflate);
     }
     throw new ZipFormatError(`zip: member "${entry.name}" uses ${compressionLabel(entry.method)} compression, ` +
-        'which is not supported (D10) — re-pack with `zip -0` (store) or deflate');
+        'which is not supported — re-pack with `zip -0` (store) or deflate');
 }
 /** Read one member fully into memory (used for nested BIOS zips, which are small). */
 export async function readZipEntryBytes(zip, entry) {
