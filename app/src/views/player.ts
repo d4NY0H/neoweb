@@ -1,0 +1,865 @@
+/**
+ * Player view — hosts the emulator once a ROM/BIOS pair has been chosen.
+ *
+ * There is no persistent chrome bar: the stage fills the viewport and all
+ * session/display actions live in the on-screen controls (fullscreen, menu,
+ * close) plus the options menu. On touch devices the controls sit in reserved
+ * rails (landscape) or the bottom band (portrait), so the picture is never
+ * covered by gameplay controls. The options menu is a transient dialog over
+ * the picture and pauses the emulator while it is open.
+ *
+ * Engine artifacts are served statically from `public/engine/` and loaded with
+ * a dynamic `import()` (main thread) or a module worker (B0).
+ */
+
+import {
+  formatBytes,
+  inspectAsset,
+  readAssetBytes,
+} from '../assets';
+import {
+  isCdSystem,
+  type GeolithEngine,
+  type GeolithEngineEvent,
+  type GeolithSdkModule,
+} from '../engine-types';
+import {
+  exitFullscreen,
+  isFullscreen,
+  onFullscreenChange,
+  toggleFullscreen,
+} from '../fullscreen';
+import type { AppState } from '../main';
+import { GamepadPoller } from '../player/gamepad';
+import { EngineInput } from '../player/input';
+import { buildVfsFromFiles, type DiscVfs } from '../player/cue-vfs';
+import { canUseWorker, createWorkerEngine } from '../player/worker-engine';
+import { mountOsd, type OsdHandle } from './osd';
+
+/** OSD visibility override (on/off), persisted per browser. */
+const OSD_FORCE_KEY = 'neoweb.osd.force';
+/** FPS HUD preference, persisted per browser. */
+const FPS_KEY = 'neoweb.hud.fps';
+
+/** Escape hatch for development: ?engine=main forces the main-thread path. */
+const FORCE_MAIN_ENGINE =
+  new URLSearchParams(location.search).get('engine') === 'main';
+
+type OverlayMode = 'loading' | 'error' | 'hidden';
+
+function displayName(fileName: string): string {
+  return fileName.replace(/\.(neo|cue|chd)$/i, '').replace(/[-_]/g, ' ') || 'Unknown game';
+}
+
+function readStored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage may be unavailable (private mode); the setting still applies
+  }
+}
+
+export function renderPlayer(root: HTMLElement, state: AppState): () => void {
+  const gameName = displayName(state.files.rom?.name ?? '');
+
+  root.innerHTML = `
+    <section class="nw-player" data-player tabindex="-1">
+      <div class="nw-stage" data-stage>
+        <canvas class="nw-canvas" data-canvas role="img" aria-label="Game screen"></canvas>
+        <div class="nw-osd" data-osd role="group" aria-label="On-screen game controls"></div>
+        <div class="nw-fps" data-fps hidden aria-hidden="true"></div>
+      </div>
+      <span class="visually-hidden" data-status role="status" aria-live="polite">LOADING</span>
+
+      <div class="player-overlay" data-overlay data-state="loading" role="status" aria-live="polite">
+        <div class="overlay-card">
+          <p class="overlay-kicker">neoweb</p>
+          <h2 class="overlay-title" data-overlay-title>Loading engine…</h2>
+          <p class="overlay-detail" data-overlay-detail>Reading the ROM and BIOS locally.</p>
+          <div class="overlay-progress" data-overlay-progress hidden>
+            <div class="overlay-progress-fill" data-overlay-progress-fill></div>
+          </div>
+          <div class="overlay-actions" data-overlay-actions hidden>
+            <button type="button" class="btn btn-primary" data-action="close">Back to library</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="nw-menu" data-menu hidden>
+        <div class="nw-menu__card" role="dialog" aria-modal="true" aria-labelledby="nw-menu-title">
+          <header class="nw-menu__header">
+            <div>
+              <p class="nw-menu__kicker">neoweb</p>
+              <h2 class="nw-menu__title" id="nw-menu-title" data-menu-title>—</h2>
+            </div>
+            <span class="nw-menu__fps" data-menu-fps aria-hidden="true">—</span>
+          </header>
+
+          <section class="nw-menu__section" aria-labelledby="nw-menu-display">
+            <h3 class="nw-menu__section-title" id="nw-menu-display">Display</h3>
+            <button type="button" class="nw-switch" data-switch="fps" role="switch" aria-checked="false">
+              <span>FPS counter</span>
+              <span class="nw-switch__track" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="nw-switch" data-switch="controls" role="switch" aria-checked="true">
+              <span>Touch controls</span>
+              <span class="nw-switch__track" aria-hidden="true"></span>
+            </button>
+          </section>
+
+          <section class="nw-menu__section" aria-labelledby="nw-menu-session">
+            <h3 class="nw-menu__section-title" id="nw-menu-session">Session</h3>
+            <button type="button" class="nw-menu__action nw-menu__action--primary" data-menu-action="resume">Resume</button>
+            <div class="nw-menu__row">
+              <button type="button" class="nw-menu__action" data-menu-action="fullscreen">Fullscreen</button>
+              <button type="button" class="nw-menu__action nw-menu__action--danger" data-menu-action="close">Close game</button>
+            </div>
+          </section>
+
+          <p class="nw-menu__hint">Esc / M toggles this menu · F fullscreen</p>
+        </div>
+      </div>
+
+      <div class="nw-toast" data-toast role="status" aria-live="polite" hidden></div>
+    </section>
+  `;
+
+  const query = <T extends Element>(selector: string): T => {
+    const element = root.querySelector<T>(selector);
+    if (!element) throw new Error(`neoweb: player element missing: ${selector}`);
+    return element;
+  };
+
+  const playerElement = query<HTMLElement>('[data-player]');
+  const canvas = query<HTMLCanvasElement>('[data-canvas]');
+  const overlay = query<HTMLDivElement>('[data-overlay]');
+  const overlayTitle = query<HTMLHeadingElement>('[data-overlay-title]');
+  const overlayDetail = query<HTMLParagraphElement>('[data-overlay-detail]');
+  const overlayActions = query<HTMLDivElement>('[data-overlay-actions]');
+  const overlayProgress = query<HTMLDivElement>('[data-overlay-progress]');
+  const overlayProgressFill = query<HTMLDivElement>('[data-overlay-progress-fill]');
+  const menu = query<HTMLDivElement>('[data-menu]');
+  const menuTitle = query<HTMLHeadingElement>('[data-menu-title]');
+  const menuFps = query<HTMLSpanElement>('[data-menu-fps]');
+  const menuFullscreenAction = query<HTMLButtonElement>(
+    '[data-menu-action="fullscreen"]',
+  );
+  const fpsSwitch = query<HTMLButtonElement>('[data-switch="fps"]');
+  const controlsSwitch = query<HTMLButtonElement>('[data-switch="controls"]');
+  const fpsHud = query<HTMLDivElement>('[data-fps]');
+  const statusElement = query<HTMLSpanElement>('[data-status]');
+  const toast = query<HTMLDivElement>('[data-toast]');
+  const osdContainer = query<HTMLDivElement>('[data-osd]');
+
+  menuTitle.textContent = gameName;
+  canvas.setAttribute(
+    'aria-label',
+    `Game screen: ${gameName}, ${state.system.toUpperCase()} hardware`,
+  );
+  document.title = `neoweb — ${gameName}`;
+
+  const input = new EngineInput();
+  const hasFinePointer = window.matchMedia('(pointer: fine) and (hover: hover)').matches;
+
+  let engine: GeolithEngine | null = null;
+  let osd: OsdHandle | null = null;
+  let disposed = false;
+  let booted = false;
+  let paused = false;
+  let closing = false;
+  let menuOpen = false;
+  let lastFps = 0;
+  let engineMode: 'worker' | 'main' = 'main';
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let previousFocus: HTMLElement | null = null;
+
+  const poller = new GamepadPoller(
+    {
+      setGamepadState: (masks, sys) => engine?.setGamepadState(masks, sys),
+    },
+    () => openMenu(),
+  );
+
+  // -------------------------------------------------------------- settings
+  const storedOsd = readStored(OSD_FORCE_KEY);
+  let osdPreference: 'on' | 'off' | null =
+    storedOsd === 'on' || storedOsd === 'off' ? storedOsd : null;
+  let osdVisible = osdPreference ? osdPreference === 'on' : !hasFinePointer;
+  let showFps = readStored(FPS_KEY) === 'on';
+  let autoHiddenForGamepad = false;
+
+  function setStatus(text: string): void {
+    statusElement.textContent = text;
+  }
+
+  function renderFps(): void {
+    const value = lastFps > 0 ? `${lastFps.toFixed(0)} FPS` : '—';
+    menuFps.textContent = value;
+    fpsHud.textContent = lastFps > 0 ? value : '';
+    fpsHud.hidden = !showFps || lastFps <= 0;
+  }
+
+  function setShowFps(value: boolean, persist: boolean): void {
+    showFps = value;
+    fpsSwitch.setAttribute('aria-checked', String(value));
+    if (persist) writeStored(FPS_KEY, value ? 'on' : 'off');
+    renderFps();
+  }
+
+  function setOsdVisible(visible: boolean, persist: boolean): void {
+    osdVisible = visible;
+    playerElement.classList.toggle('nw-osd-visible', visible);
+    osdContainer.setAttribute('aria-hidden', String(!visible));
+    controlsSwitch.setAttribute('aria-checked', String(visible));
+    if (!visible) input.releaseAll();
+    if (!persist) return;
+    autoHiddenForGamepad = false;
+    osdPreference = visible ? 'on' : 'off';
+    writeStored(OSD_FORCE_KEY, visible ? 'on' : 'off');
+    if (!visible) {
+      showToast('Touch controls hidden — two-finger tap for the menu.', 5000);
+    }
+  }
+
+  // ------------------------------------------------------------ menu / pause
+  function pauseGame(): void {
+    if (!engine || !booted || paused || closing) return;
+    paused = true;
+    input.releaseAll();
+    poller.stop();
+    engine.pause();
+    setStatus('PAUSED');
+  }
+
+  function resumeGame(): void {
+    if (!engine || !booted || !paused || closing) return;
+    paused = false;
+    engine.resume();
+    poller.start();
+    setStatus('RUNNING');
+  }
+
+  function updateMenuState(): void {
+    fpsSwitch.setAttribute('aria-checked', String(showFps));
+    controlsSwitch.setAttribute('aria-checked', String(osdVisible));
+    const fullscreen = isFullscreen();
+    menuFullscreenAction.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
+    menuFullscreenAction.setAttribute('aria-pressed', String(fullscreen));
+    renderFps();
+  }
+
+  function openMenu(): void {
+    if (disposed || closing || !booted || menuOpen) return;
+    menuOpen = true;
+    previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    pauseGame();
+    menu.hidden = false;
+    playerElement.classList.add('is-menu-open');
+    osd?.setMenuOpen(true);
+    updateMenuState();
+    menu.querySelector<HTMLElement>('[data-menu-action="resume"]')?.focus();
+  }
+
+  function closeMenu(): void {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menu.hidden = true;
+    playerElement.classList.remove('is-menu-open');
+    osd?.setMenuOpen(false);
+    if (!closing) resumeGame();
+    if (previousFocus && document.contains(previousFocus)) {
+      previousFocus.focus();
+    } else {
+      playerElement.focus();
+    }
+  }
+
+  function toggleMenu(): void {
+    if (menuOpen) closeMenu();
+    else openMenu();
+  }
+
+  // -------------------------------------------------------------- fullscreen
+  function syncFullscreenUi(fullscreen: boolean): void {
+    osd?.setFullscreen(fullscreen);
+    menuFullscreenAction.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
+    menuFullscreenAction.setAttribute('aria-pressed', String(fullscreen));
+  }
+
+  function toggleFullscreenForPlayer(): void {
+    toggleFullscreen(document.getElementById('app') ?? playerElement);
+  }
+
+  // --------------------------------------------------------------- overlays
+  function showToast(message: string, durationMs = 5000): void {
+    toast.textContent = message;
+    toast.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.hidden = true;
+      toastTimer = null;
+    }, durationMs);
+  }
+
+  // The degraded notice is about the OSD not fitting, not the chrome.
+  const degradedLayout = window.matchMedia(
+    '(orientation: landscape) and (max-width: 639px)',
+  );
+  const showDegradedNotice = (): void => {
+    if (!degradedLayout.matches) return;
+    showToast(
+      'Rotate to portrait for touch controls; this landscape width only shows the menu and fullscreen buttons.',
+      6000,
+    );
+  };
+  degradedLayout.addEventListener('change', showDegradedNotice);
+
+  function setProgress(ratio: number | null): void {
+    if (ratio === null) {
+      overlayProgress.hidden = true;
+      return;
+    }
+    overlayProgress.hidden = false;
+    overlayProgressFill.style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+  }
+
+  function setOverlay(mode: OverlayMode, title?: string, detail?: string): void {
+    overlay.dataset.state = mode;
+    overlay.hidden = mode === 'hidden';
+    if (title !== undefined) overlayTitle.textContent = title;
+    if (detail !== undefined) overlayDetail.textContent = detail;
+    overlayActions.hidden = mode !== 'error';
+    overlay.setAttribute('role', mode === 'error' ? 'alert' : 'status');
+  }
+
+  function handleEngineEvent(event: GeolithEngineEvent): void {
+    if (disposed) return;
+    switch (event.type) {
+      case 'frame':
+        if (typeof event.fps === 'number') {
+          lastFps = event.fps;
+          renderFps();
+        }
+        return;
+      case 'progress': {
+        const done = typeof event.done === 'number' ? event.done : 0;
+        const total = typeof event.total === 'number' ? event.total : 0;
+        const ratio = total > 0 ? Math.min(1, done / total) : 0;
+        if (ratio >= 1) {
+          setOverlay('loading', 'Starting emulation…', 'Booting the Neo Geo BIOS.');
+          setProgress(null);
+          return;
+        }
+        const detail =
+          event.mode === 'deflate'
+            ? `Inflating disc image — ${Math.floor(ratio * 100)}% (${formatBytes(done)} of ${formatBytes(total)}).`
+            : `Unpacking disc image — ${Math.floor(ratio * 100)}% (${formatBytes(done)} of ${formatBytes(total)}).`;
+        setOverlay('loading', 'Preparing disc image…', detail);
+        setProgress(ratio);
+        return;
+      }
+      case 'ready':
+        setProgress(null);
+        setOverlay('hidden');
+        showDegradedNotice();
+        syncConnectedGamepad();
+        setStatus('RUNNING');
+        if (hasFinePointer) showToast('Esc or M opens the menu.', 4500);
+        if (document.visibilityState === 'hidden') openMenu();
+        log('core ready');
+        return;
+      case 'exit':
+        log('core stopped');
+        return;
+      default:
+        log('event', event);
+    }
+  }
+
+  // --------------------------------------------------------------- gamepads
+  function syncConnectedGamepad(): void {
+    if (!osdVisible || osdPreference === 'on') return;
+    const pads = navigator.getGamepads?.() ?? [];
+    if (Array.from(pads).some((pad) => pad?.connected)) {
+      autoHiddenForGamepad = true;
+      setOsdVisible(false, false);
+      showToast('Gamepad connected — Start+Select opens the menu.', 5000);
+    }
+  }
+
+  function onGamepadConnected(): void {
+    if (!osdVisible || osdPreference === 'on') return;
+    autoHiddenForGamepad = true;
+    setOsdVisible(false, false);
+    showToast('Gamepad connected — Start+Select opens the menu.', 5000);
+  }
+
+  function onGamepadDisconnected(): void {
+    if (!autoHiddenForGamepad) return;
+    autoHiddenForGamepad = false;
+    setOsdVisible(true, false);
+    showToast('Gamepad disconnected — touch controls shown.', 4000);
+  }
+
+  // --------------------------------------------------------------- close flow
+  async function closePlayer(): Promise<void> {
+    if (closing) return;
+    closing = true;
+    input.releaseAll();
+    poller.stop();
+    osd?.destroy();
+    osd = null;
+    input.detach();
+    if (engine && booted) {
+      try {
+        engine.pause();
+      } catch (error) {
+        console.warn('[neoweb] engine pause failed', error);
+      }
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    exitFullscreen();
+    if (engine) {
+      try {
+        engine.destroy();
+      } catch (error) {
+        console.warn('[neoweb] engine destroy failed', error);
+      }
+      engine = null;
+    }
+    state.engine = null;
+    setStatus('STOPPED');
+    log('closed');
+    location.hash = '#/';
+  }
+
+  // ------------------------------------------------------------------ wiring
+  osd = mountOsd(osdContainer, input, {
+    menu: () => toggleMenu(),
+    fullscreen: () => toggleFullscreenForPlayer(),
+    close: () => void closePlayer(),
+  });
+  setOsdVisible(osdVisible, false);
+  setShowFps(showFps, false);
+  syncFullscreenUi(isFullscreen());
+
+  // Menu switches and actions.
+  fpsSwitch.addEventListener('click', () => setShowFps(!showFps, true));
+  controlsSwitch.addEventListener('click', () =>
+    setOsdVisible(!osdVisible, true),
+  );
+  menu.addEventListener('click', (event) => {
+    if (event.target === menu) closeMenu();
+  });
+  menu.addEventListener('keydown', (event) => {
+    // Do not let Enter/Space activate the engine's Enter=Start alias while a
+    // menu button is being keyboard-activated.
+    if (event.code === 'Enter' || event.code === 'Space') {
+      event.stopPropagation();
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(
+      menu.querySelectorAll<HTMLElement>('button:not([disabled])'),
+    );
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  playerElement.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return;
+    const action = event.target.closest<HTMLElement>('[data-menu-action]');
+    if (action) {
+      switch (action.dataset.menuAction) {
+        case 'resume':
+          closeMenu();
+          break;
+        case 'fullscreen':
+          toggleFullscreenForPlayer();
+          break;
+        case 'close':
+          void closePlayer();
+          break;
+        default:
+          break;
+      }
+      return;
+    }
+    if (event.target.closest('[data-action="close"]')) void closePlayer();
+  });
+
+  // Two-finger tap on the game surface opens the menu (works when all touch
+  // controls are hidden). Fingers on actual controls do not count.
+  const touchDowns = new Map<number, number>();
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' || menuOpen || !booted) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.nw-osd') || target?.closest('.nw-menu')) return;
+    const now = performance.now();
+    touchDowns.set(event.pointerId, now);
+    for (const [id, time] of touchDowns) {
+      if (now - time > 350) touchDowns.delete(id);
+    }
+    if (touchDowns.size >= 2) {
+      touchDowns.clear();
+      openMenu();
+    }
+  };
+  playerElement.addEventListener('pointerdown', onPointerDown, {
+    passive: true,
+  });
+
+  playerElement.addEventListener('contextmenu', (event) => event.preventDefault());
+  playerElement.addEventListener('dragstart', (event) => event.preventDefault());
+
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden' && booted && !menuOpen && !closing) {
+      openMenu();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange, {
+    passive: true,
+  });
+
+  const onWindowBlur = (): void => {
+    input.releaseAll();
+  };
+  window.addEventListener('blur', onWindowBlur);
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (!event.isTrusted || event.repeat || disposed || closing) return;
+    switch (event.code) {
+      case 'Escape':
+        // In native fullscreen the browser consumes Esc to leave fullscreen.
+        if (document.fullscreenElement) return;
+        event.preventDefault();
+        toggleMenu();
+        break;
+      case 'KeyM':
+        event.preventDefault();
+        toggleMenu();
+        break;
+      case 'KeyF':
+        event.preventDefault();
+        toggleFullscreenForPlayer();
+        break;
+      case 'Backquote':
+        event.preventDefault();
+        if (booted) setOsdVisible(!osdVisible, true);
+        break;
+      default:
+        break;
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+
+  window.addEventListener('gamepadconnected', onGamepadConnected);
+  window.addEventListener('gamepaddisconnected', onGamepadDisconnected);
+
+  const unsubscribeFullscreen = onFullscreenChange(syncFullscreenUi);
+  syncFullscreenUi(isFullscreen());
+
+  // Dev-only observability for the Playwright checks.
+  const debugWindow = window as Window & {
+    __neoweb?: {
+      getInputMask: () => number;
+      getFps: () => number;
+      getMode: () => 'worker' | 'main';
+      getStats: () => unknown;
+      isMenuOpen: () => boolean;
+    };
+  };
+  const debugHook = {
+    getInputMask: (): number => input.maskValue,
+    getFps: (): number => lastFps,
+    getMode: (): 'worker' | 'main' => engineMode,
+    getStats: (): unknown =>
+      (engine as (GeolithEngine & { getLatencyStats?: () => unknown }) | null)
+        ?.getLatencyStats?.() ?? null,
+    isMenuOpen: (): boolean => menuOpen,
+  };
+  if (import.meta.env.DEV) debugWindow.__neoweb = debugHook;
+
+  const log = (...args: unknown[]): void => {
+    if (import.meta.env.DEV) console.info('[neoweb:player]', ...args);
+  };
+
+  async function boot(): Promise<void> {
+    try {
+      const romFile = state.files.rom;
+      const biosFile = state.files.bios;
+      const bios2File = state.files.bios2;
+      const looseDisc =
+        state.files.disc.length > 0 && isCdSystem(state.system);
+
+      if (!romFile && !looseDisc) {
+        throw new Error(
+          'No ROM selected. Return to the library and choose a .neo cartridge image.',
+        );
+      }
+      if (!biosFile) {
+        throw new Error(
+          'No BIOS selected. Return to the library and choose a MAME-format BIOS zip.',
+        );
+      }
+
+      setOverlay('loading', 'Checking files…', 'Validating local ROM and BIOS files.');
+      if (!looseDisc && romFile) {
+        const romInspection = await inspectAsset('rom', romFile);
+        if (romInspection.error) throw new Error(romInspection.error);
+        // Cartridge ROMs are read into memory; a disc image must never be.
+        if (!isCdSystem(state.system) && romInspection.kind !== 'neo-cartridge') {
+          throw new Error(
+            'That is a disc image — switch the system to a CD variant (cdz/cdf/cdt).',
+          );
+        }
+        if (isCdSystem(state.system) && romInspection.kind === 'neo-cartridge') {
+          throw new Error(
+            'That is a cartridge image — switch the system to aes, mvs or uni.',
+          );
+        }
+      }
+      const biosInspection = await inspectAsset('bios', biosFile);
+      if (biosInspection.error) throw new Error(biosInspection.error);
+      if (bios2File) {
+        const bios2Inspection = await inspectAsset('bios2', bios2File);
+        if (bios2Inspection.error) throw new Error(bios2Inspection.error);
+      }
+      if (disposed) return;
+
+      const useWorker = !FORCE_MAIN_ENGINE && canUseWorker();
+      engineMode = useWorker ? 'worker' : 'main';
+      log(useWorker ? 'starting worker engine' : 'starting main-thread engine');
+
+      // Discs are only ever streamed (D17): without the worker there is no
+      // FileReaderSync, and unpacking an image into memory is not an option.
+      if (isCdSystem(state.system) && !useWorker) {
+        throw new Error(
+          'CD games are streamed from your files and need the worker engine ' +
+            '(cross-origin isolation / HTTPS). Open the app in a cross-origin-isolated context.',
+        );
+      }
+
+      // Selected disc files stay File handles and are read in the worker
+      // through FileReaderSync; only the (small) BIOS is read into memory.
+      let discVfs: DiscVfs | undefined;
+      if (looseDisc) {
+        discVfs = await buildVfsFromFiles(state.files.disc);
+        log('streaming disc files', `${discVfs.files.size - 1} track file(s)`);
+      }
+
+      // The only single-file disc is a CHD (inspectAsset rejects the rest). It
+      // is randomly accessible, so the worker reads it through the same VFS.
+      if (!discVfs && romFile && isCdSystem(state.system)) {
+        discVfs = {
+          discPath: `/disc/${romFile.name}`,
+          files: new Map([[`/disc/${romFile.name}`, romFile]]),
+        };
+        setOverlay('loading', 'Opening CHD disc…', 'Reading the CHD through the engine VFS.');
+        log('streaming chd', romFile.name, formatBytes(romFile.size));
+      }
+      if (disposed) return;
+
+      setOverlay('loading', 'Reading files…', 'Loading ROM and BIOS into memory.');
+      const [rom, bios, bios2] = await Promise.all([
+        discVfs || !romFile
+          ? Promise.resolve(new Uint8Array(0))
+          : readAssetBytes(romFile),
+        readAssetBytes(biosFile),
+        bios2File ? readAssetBytes(bios2File) : Promise.resolve(undefined),
+      ]);
+      if (disposed) return;
+
+      setOverlay('loading', 'Loading engine…', 'Fetching the WebAssembly Geolith core.');
+      const sdkUrl = new URL(
+        `${import.meta.env.BASE_URL}engine/geolith.sdk.js`,
+        document.baseURI,
+      ).href;
+      // Module workers load the ESM wrapper around the classic Emscripten
+      // loader (see engine/scripts/emit-esm-wrapper.mjs). A per-boot query
+      // keeps a cached 304 without CORP/COEP headers from blocking the
+      // worker's module import.
+      const jsUrl = new URL(
+        `${import.meta.env.BASE_URL}engine/geolith.esm.js`,
+        document.baseURI,
+      );
+      jsUrl.searchParams.set('v', Date.now().toString(36));
+      const wasmUrl = new URL(
+        `${import.meta.env.BASE_URL}engine/geolith.wasm`,
+        document.baseURI,
+      ).href;
+      log('engine sdk', sdkUrl, 'loader', jsUrl);
+
+      const debugLog =
+        new URLSearchParams(location.search).get('log') === 'debug'
+          ? ('debug' as const)
+          : undefined;
+      const options = {
+        system: state.system,
+        region: 'us' as const,
+        gamepads: false,
+        ...(debugLog ? { logLevel: debugLog } : {}),
+      };
+
+      // Present path for W2 A/B runs: `?renderer=webgl2|2d-desync|auto` opts in
+      // to an experimental tier. The default is the plain 2D path: the W2
+      // tiers showed no measurable win on macOS Chrome or the A55, and plain 2D
+      // avoids any desynchronized-canvas tearing risk.
+      const forcedRenderer = new URLSearchParams(location.search).get('renderer');
+      const renderer =
+        forcedRenderer === 'webgl2' ||
+        forcedRenderer === '2d-desync' ||
+        forcedRenderer === 'auto' ||
+        forcedRenderer === '2d'
+          ? forcedRenderer
+          : '2d';
+
+      if (useWorker) {
+        // A transferred OffscreenCanvas is the zero-copy path and works in
+        // every engine we tested, including real Safari on iPad/iPhone-class
+        // hardware (K1); it is the default everywhere. Playwright's WebKit
+        // build does not composite it, so automation uses `?present=main`,
+        // which blits frames from a SAB ring on the main thread.
+        const forcedPresentation = new URLSearchParams(location.search).get('present');
+        const presentation =
+          forcedPresentation === 'main' || forcedPresentation === 'offscreen'
+            ? forcedPresentation
+            : 'offscreen';
+        log(`presentation: ${presentation}, renderer: ${renderer}`);
+        const workerEngine = await createWorkerEngine({
+          canvas,
+          presentation,
+          renderer,
+          jsUrl: jsUrl.href,
+          wasmUrl,
+          assets: { rom, bios, bios2 },
+          vfs: discVfs,
+          options,
+          onEvent: handleEngineEvent,
+          onError: (error) => {
+            if (disposed) return;
+            console.error('[neoweb] worker engine failed', error);
+            setOverlay('error', 'Emulator worker failed', error.message);
+          },
+        });
+        if (disposed) {
+          workerEngine.destroy();
+          return;
+        }
+
+        input.attach(workerEngine);
+        engine = workerEngine;
+        state.engine = workerEngine;
+        booted = true;
+        workerEngine.start();
+        poller.start();
+        setOverlay('hidden');
+        setStatus('RUNNING');
+        log('started (worker)');
+        return;
+      }
+
+      const sdk = (await import(/* @vite-ignore */ sdkUrl)) as GeolithSdkModule;
+      if (disposed) return;
+      if (!sdk || typeof sdk.load !== 'function') {
+        throw new Error(
+          `The Geolith SDK at ${sdkUrl} does not expose load(). Are the engine artifacts present in app/public/engine?`,
+        );
+      }
+
+      setOverlay(
+        'loading',
+        'Booting core…',
+        `${state.system.toUpperCase()} · region US. Audio starts on the first input.`,
+      );
+
+      const instance = await sdk.load({
+        canvasEl: canvas,
+        assets: { rom, bios, bios2 },
+        options,
+        renderer,
+        onEvent: handleEngineEvent,
+      });
+      if (disposed) {
+        instance.destroy();
+        return;
+      }
+
+      input.attach(instance);
+      engine = instance;
+      state.engine = instance;
+      booted = true;
+      instance.start();
+      poller.start();
+      setOverlay('hidden');
+      setStatus('RUNNING');
+      log('started');
+    } catch (error) {
+      if (disposed) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[neoweb] engine boot failed', error);
+      setStatus('ERROR');
+      setOverlay('error', 'Could not start the emulator', message);
+      if (engine) {
+        try {
+          engine.destroy();
+        } catch (destroyError) {
+          console.warn('[neoweb] engine destroy failed', destroyError);
+        }
+        engine = null;
+        state.engine = null;
+      }
+    }
+  }
+
+  void boot();
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    input.releaseAll();
+    input.detach();
+    poller.destroy();
+    osd?.destroy();
+    osd = null;
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('gamepadconnected', onGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', onGamepadDisconnected);
+    window.removeEventListener('keydown', onKeyDown);
+    degradedLayout.removeEventListener('change', showDegradedNotice);
+    unsubscribeFullscreen();
+    if (toastTimer) clearTimeout(toastTimer);
+    if (engine) {
+      try {
+        engine.destroy();
+      } catch (error) {
+        console.warn('[neoweb] engine destroy failed', error);
+      }
+      engine = null;
+    }
+    state.engine = null;
+    exitFullscreen();
+    if (import.meta.env.DEV && debugWindow.__neoweb === debugHook) {
+      delete debugWindow.__neoweb;
+    }
+    document.title = 'neoweb — Neo Geo in the browser';
+  };
+}

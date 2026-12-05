@@ -1,0 +1,15 @@
+{
+  "name": "neoweb",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Neo Geo AES/MVS/CD emulator for the browser, built on the Geolith WebAssembly core.",
+  "license": "MIT",
+  "comment": "The app lives in app/ and the vendored engine in engine/. Convenience scripts only; each subproject has its own package.json.",
+  "scripts": {
+    "dev": "npm --prefix app run dev",
+    "build": "npm --prefix app run build",
+    "typecheck": "npm --prefix app run typecheck",
+    "engine:build": "cd engine && make build-wasm-ci build-sdk",
+    "engine:sync-artifacts": "node engine/scripts/emit-esm-wrapper.mjs && cp engine/dist/geolith/geolith.js engine/dist/geolith/geolith.wasm engine/dist/geolith/geolith.sdk.js engine/dist/geolith/geolith.options.js engine/dist/geolith/geolith.manifest.js engine/dist/geolith/geolith.disc.js engine/dist/geolith/geolith.esm.js app/public/engine/"
+  }
+}

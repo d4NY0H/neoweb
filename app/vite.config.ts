@@ -1,0 +1,76 @@
+import { defineConfig, type Plugin } from 'vite';
+
+/**
+ * The Geolith engine artifacts live in `public/engine/` (copied from
+ * `@wasm-gaming/geolith-wasm` v0.1.3, later from `engine/dist/geolith/`).
+ * Everything under `public/` is copied verbatim to `dist/`, so the engine is
+ * fetched at runtime with plain URLs and Vite never tries to bundle it.
+ *
+ * Vite's static/preview servers already serve `.wasm` as `application/wasm`,
+ * which the streaming WebAssembly instantiation path inside `geolith.js`
+ * requires — no extra MIME configuration is necessary here.
+ */
+/**
+ * Cross-origin isolation is required for SharedArrayBuffer, which the worker
+ * engine uses for its audio ring (docs/MOBILE-CD.md B0 / LATENCY.md §5.4).
+ * Without these headers the app falls back to the main-thread engine.
+ */
+const isolationHeaders = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
+
+/**
+ * `server.headers` is not applied to 304 responses, and WebKit enforces COEP
+ * on cached worker/module revalidations. A middleware that sets the headers
+ * before the static/transform handlers fixes 304s in dev and preview.
+ */
+const isolationHeadersPlugin = (): Plugin => {
+  const install = (server: {
+    middlewares: {
+      use(
+        handler: (
+          req: unknown,
+          res: { setHeader(name: string, value: string): void },
+          next: () => void,
+        ) => void,
+      ): void;
+    };
+  }): void => {
+    server.middlewares.use((_req, res, next) => {
+      for (const [name, value] of Object.entries(isolationHeaders)) {
+        res.setHeader(name, value);
+      }
+      next();
+    });
+  };
+  return {
+    name: 'neoweb-isolation-headers',
+    configureServer(server) {
+      install(server as unknown as Parameters<typeof install>[0]);
+    },
+    configurePreviewServer(server) {
+      install(server as unknown as Parameters<typeof install>[0]);
+    },
+  };
+};
+
+export default defineConfig({
+  plugins: [isolationHeadersPlugin()],
+  // Relative base so the built shell also works when deployed in a subdirectory
+  // (e.g. GitHub Pages project pages).
+  base: './',
+  build: {
+    target: 'es2022',
+    sourcemap: false,
+  },
+  server: {
+    port: 5173,
+    headers: isolationHeaders,
+  },
+  preview: {
+    port: 4173,
+    headers: isolationHeaders,
+  },
+});

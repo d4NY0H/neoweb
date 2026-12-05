@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# dev fixture symlink (real device / simulator tests)
+public/fixtures

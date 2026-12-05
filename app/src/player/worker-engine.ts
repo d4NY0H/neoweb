@@ -1,0 +1,434 @@
+/**
+ * Main-thread proxy for the emulator worker (B0).
+ *
+ * Owns the OffscreenCanvas transfer, the main-thread AudioContext + SAB ring
+ * sink, the keyboard/gamepad relay and the worker lifecycle. The SDK itself
+ * runs in `engine-worker.ts`; this class exposes the same surface the player
+ * uses for the main-thread path, so the view does not care which one is active.
+ */
+
+import engineWorkerUrl from './engine-worker.ts?worker&url';
+import type {
+  GeolithEngine,
+  GeolithEngineEvent,
+  GeolithSystem,
+} from '../engine-types';
+import { startRingAudio } from './audio-ring';
+import {
+  createFrameRing,
+  FRAME_BYTES,
+  FRAME_HEADER_BYTES,
+  type FrameRing,
+} from './frame-ring';
+
+export interface WorkerEngineAssets {
+  rom: Uint8Array;
+  bios: Uint8Array;
+  bios2?: Uint8Array;
+}
+
+export interface WorkerEngineConfig {
+  canvas: HTMLCanvasElement;
+  jsUrl: string;
+  wasmUrl: string;
+  assets: WorkerEngineAssets;
+  /** Loose disc files for the B1 VFS path (worker only). */
+  vfs?: { discPath: string; files: Map<string, Blob> };
+  /**
+   * `offscreen` (default): transfer the canvas, the worker draws straight into
+   * it — zero-copy. `main`: keep the canvas on the main thread and blit frames
+   * from a SAB ring; the fallback for WebKit builds that do not composite a
+   * transferred OffscreenCanvas reliably.
+   */
+  presentation?: 'offscreen' | 'main';
+  /** Present-path hint passed to the SDK (`?renderer=`, W2 A/B runs). */
+  renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
+  options: { system: GeolithSystem; region: 'us' };
+  storageNamespace?: string;
+  onEvent: (event: GeolithEngineEvent) => void;
+  onError: (error: Error) => void;
+}
+
+type OutMessage =
+  | { type: 'engine-event'; event: GeolithEngineEvent }
+  | { type: 'loaded' }
+  | { type: 'ready' }
+  | { type: 'error'; message: string }
+  | { type: 'exited' }
+  | { type: 'resume-audio' }
+  | { type: 'stats'; id: number; stats: Record<string, unknown> | null };
+
+/** All APIs needed for the worker path must be present. */
+export function canUseWorker(): boolean {
+  return (
+    typeof Worker !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined' &&
+    typeof SharedArrayBuffer !== 'undefined' &&
+    typeof AudioContext !== 'undefined' &&
+    typeof HTMLCanvasElement !== 'undefined' &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function' &&
+    (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true
+  );
+}
+
+function transferableBytes(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes;
+  }
+  return bytes.slice();
+}
+
+export class WorkerEngine implements GeolithEngine {
+  private readonly worker: Worker;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly audio: Awaited<ReturnType<typeof startRingAudio>>;
+  private readonly onEvent: (event: GeolithEngineEvent) => void;
+  private readonly onError: (error: Error) => void;
+  private readonly frameRing: FrameRing | null;
+  private frameCtx: CanvasRenderingContext2D | null = null;
+  private frameImage: ImageData | null = null;
+  private frameSeq = 0;
+  private frameRaf = 0;
+  private presentedFrames = 0;
+  private readonly presentation: 'offscreen' | 'main';
+  private readonly loaded: Promise<void>;
+  private resolveLoaded!: () => void;
+  private rejectLoaded!: (error: Error) => void;
+  private running = false;
+  private paused = false;
+  private destroyed = false;
+  private readonly heldKeys = new Set<string>();
+  private statsId = 0;
+  private readonly statsWaiters = new Map<
+    number,
+    (stats: Record<string, unknown> | null) => void
+  >();
+
+  constructor(
+    worker: Worker,
+    canvas: HTMLCanvasElement,
+    audio: Awaited<ReturnType<typeof startRingAudio>>,
+    config: WorkerEngineConfig,
+  ) {
+    this.worker = worker;
+    this.canvas = canvas;
+    this.audio = audio;
+    this.presentation = config.presentation ?? 'offscreen';
+    this.frameRing = this.presentation === 'main' ? createFrameRing() : null;
+    this.onEvent = config.onEvent;
+    this.onError = config.onError;
+    this.loaded = new Promise<void>((resolve, reject) => {
+      this.resolveLoaded = resolve;
+      this.rejectLoaded = reject;
+    });
+
+    worker.addEventListener('message', this.onMessage);
+    worker.addEventListener('error', this.onWorkerError);
+    worker.addEventListener('messageerror', this.onWorkerMessageError);
+    this.audio.context.addEventListener('statechange', this.syncAudioState);
+    window.addEventListener('pointerdown', this.resumeAudio);
+    window.addEventListener('keydown', this.resumeAudio);
+    window.addEventListener('keydown', this.relayKeyDown);
+    window.addEventListener('keyup', this.relayKeyUp);
+    window.addEventListener('blur', this.releaseKeysOnBlur);
+  }
+
+  /** Transfer the canvas (or frame ring) + assets and wait for the worker. */
+  async init(config: WorkerEngineConfig): Promise<void> {
+    // The worker-side SDK cannot touch element styles; the engine default is
+    // pixelated (docs/OSD.md E4), so set it before the canvas leaves this thread.
+    this.canvas.style.imageRendering = 'pixelated';
+    const mainPresentation = this.presentation === 'main';
+    const offscreen = mainPresentation ? null : this.canvas.transferControlToOffscreen();
+
+    const rom = transferableBytes(config.assets.rom);
+    const bios = transferableBytes(config.assets.bios);
+    const bios2 = config.assets.bios2
+      ? transferableBytes(config.assets.bios2)
+      : undefined;
+    const transfer: Transferable[] = [rom.buffer as ArrayBuffer, bios.buffer as ArrayBuffer];
+    if (offscreen) transfer.push(offscreen);
+    if (bios2) transfer.push(bios2.buffer as ArrayBuffer);
+
+    this.worker.postMessage(
+      {
+        type: 'init',
+        canvas: offscreen,
+        presentation: this.presentation,
+        frameSab: this.frameRing?.sab,
+        renderer: config.renderer,
+        jsUrl: config.jsUrl,
+        wasmUrl: config.wasmUrl,
+        sampleRate: this.audio.context.sampleRate,
+        ringSab: this.audio.ring.sab,
+        audioState: this.audio.context.state,
+        assets: { rom, bios, bios2 },
+        vfs: config.vfs,
+        options: config.options,
+        storageNamespace: config.storageNamespace,
+      },
+      transfer,
+    );
+
+    if (mainPresentation) this.startFrameLoop();
+    await this.loaded;
+  }
+
+  /**
+   * Main-thread presentation loop: blit the newest worker frame when its
+   * sequence changed. Runs off rAF so it lines up with the browser's paint.
+   */
+  private startFrameLoop(): void {
+    const ring = this.frameRing;
+    if (!ring) return;
+    const consume = (): void => {
+      if (this.destroyed) return;
+      const seq = Atomics.load(ring.control, 0);
+      if (seq !== this.frameSeq) {
+        const width = Atomics.load(ring.control, 1);
+        const height = Atomics.load(ring.control, 2);
+        if (width > 0 && height > 0) {
+          if (
+            !this.frameCtx ||
+            !this.frameImage ||
+            this.frameImage.width !== width ||
+            this.frameImage.height !== height
+          ) {
+            this.canvas.width = width;
+            this.canvas.height = height;
+            this.frameCtx = this.canvas.getContext('2d');
+            this.frameImage = this.frameCtx?.createImageData(width, height) ?? null;
+          }
+          if (this.frameCtx && this.frameImage) {
+            const view = new Uint8ClampedArray(
+              ring.sab,
+              FRAME_HEADER_BYTES + (seq % ring.views.length) * FRAME_BYTES,
+              width * height * 4,
+            );
+            this.frameImage.data.set(view);
+            this.frameCtx.putImageData(this.frameImage, 0, 0);
+            this.frameSeq = seq;
+            this.presentedFrames++;
+          }
+        }
+      }
+      this.frameRaf = requestAnimationFrame(consume);
+    };
+    this.frameRaf = requestAnimationFrame(consume);
+  }
+
+  start(): void {
+    if (this.destroyed || this.running) return;
+    this.running = true;
+    this.paused = false;
+    this.worker.postMessage({ type: 'start' });
+  }
+
+  pause(): void {
+    if (!this.running || this.paused) return;
+    this.paused = true;
+    this.worker.postMessage({ type: 'pause' });
+    void this.audio.context.suspend();
+  }
+
+  resume(): void {
+    if (!this.running || !this.paused) return;
+    this.paused = false;
+    this.worker.postMessage({ type: 'resume' });
+    void this.audio.context.resume();
+  }
+
+  reset(): void {
+    this.worker.postMessage({ type: 'reset' });
+  }
+
+  setPadMask(port: 0 | 1 | 2 | 3, mask: number): void {
+    this.worker.postMessage({ type: 'pad', port, mask });
+  }
+
+  setSystemMask(mask: number): void {
+    this.worker.postMessage({ type: 'sys', mask });
+  }
+
+  setGamepadState(masks: number[], sys: number): void {
+    this.worker.postMessage({ type: 'gamepad', masks, sys });
+  }
+
+  saveState(): Promise<Uint8Array> {
+    return Promise.reject(new Error('neoweb: save states are not wired in worker mode yet'));
+  }
+
+  loadState(): Promise<void> {
+    return Promise.reject(new Error('neoweb: save states are not wired in worker mode yet'));
+  }
+
+  screenshot(): Promise<Blob> {
+    return Promise.reject(new Error('neoweb: screenshots are not wired in worker mode yet'));
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.frameRaf) {
+      cancelAnimationFrame(this.frameRaf);
+      this.frameRaf = 0;
+    }
+    this.worker.postMessage({ type: 'destroy' });
+    this.audio.context.removeEventListener('statechange', this.syncAudioState);
+    window.removeEventListener('pointerdown', this.resumeAudio);
+    window.removeEventListener('keydown', this.resumeAudio);
+    window.removeEventListener('keydown', this.relayKeyDown);
+    window.removeEventListener('keyup', this.relayKeyUp);
+    window.removeEventListener('blur', this.releaseKeysOnBlur);
+    this.worker.removeEventListener('message', this.onMessage);
+    this.worker.removeEventListener('error', this.onWorkerError);
+    this.worker.removeEventListener('messageerror', this.onWorkerMessageError);
+    void this.audio.context.close();
+    // Give the worker a moment to persist savedata before terminating it.
+    setTimeout(() => this.worker.terminate(), 1500);
+  }
+
+  /**
+   * Async pacer/audio telemetry from the worker, enriched with the main-side
+   * ring occupancy and AudioContext state.
+   */
+  async getLatencyStats(): Promise<Record<string, unknown> | null> {
+    const id = ++this.statsId;
+    const stats = await new Promise<Record<string, unknown> | null>((resolve) => {
+      this.statsWaiters.set(id, resolve);
+      this.worker.postMessage({ type: 'stats-request', id });
+      setTimeout(() => {
+        if (this.statsWaiters.delete(id)) resolve(null);
+      }, 1000);
+    });
+    const read = Atomics.load(this.audio.ring.control, 1);
+    const write = Atomics.load(this.audio.ring.control, 0);
+    const queued = write - read;
+    return {
+      ...(stats ?? {}),
+      presentation: this.presentation,
+      presentedFrames: this.presentedFrames,
+      audioState: this.audio.context.state,
+      mainSampleRate: this.audio.context.sampleRate,
+      ringWrite: write,
+      ringRead: read,
+      ringConsumed: Atomics.load(this.audio.ring.control, 3),
+      ringQueuedFrames: queued,
+      ringQueuedMs: (queued / this.audio.context.sampleRate) * 1000,
+      ringUnderruns: Atomics.load(this.audio.ring.control, 2),
+    };
+  }
+
+  // ------------------------------------------------------------- internals
+
+  private onMessage = (event: MessageEvent<OutMessage>): void => {
+    const message = event.data;
+    switch (message.type) {
+      case 'engine-event':
+        this.onEvent(message.event);
+        return;
+      case 'loaded':
+        this.resolveLoaded();
+        return;
+      case 'ready':
+        return;
+      case 'error':
+        this.rejectLoaded(new Error(message.message));
+        this.onError(new Error(message.message));
+        return;
+      case 'resume-audio':
+        void this.audio.context.resume();
+        return;
+      case 'stats': {
+        const resolve = this.statsWaiters.get(message.id);
+        if (resolve) {
+          this.statsWaiters.delete(message.id);
+          resolve(message.stats);
+        }
+        return;
+      }
+      case 'exited':
+        return;
+      default:
+        return;
+    }
+  };
+
+  private onWorkerError = (event: ErrorEvent): void => {
+    const error = new Error(event.message || 'emulator worker crashed');
+    this.rejectLoaded(error);
+    this.onError(error);
+  };
+
+  private onWorkerMessageError = (): void => {
+    this.onError(new Error('emulator worker sent an uncloneable message'));
+  };
+
+  private syncAudioState = (): void => {
+    this.worker.postMessage({
+      type: 'audio-state',
+      state: this.audio.context.state,
+    });
+  };
+
+  private resumeAudio = (): void => {
+    if (this.audio.context.state === 'suspended') {
+      void this.audio.context.resume();
+    }
+  };
+
+  private relayKeyDown = (event: KeyboardEvent): void => {
+    if (event.repeat) return;
+    // The engine's own handler used to prevent arrow scrolling.
+    if (event.code.startsWith('Arrow')) event.preventDefault();
+    this.heldKeys.add(event.code);
+    this.worker.postMessage({ type: 'key', code: event.code, down: true });
+  };
+
+  private relayKeyUp = (event: KeyboardEvent): void => {
+    this.heldKeys.delete(event.code);
+    this.worker.postMessage({ type: 'key', code: event.code, down: false });
+  };
+
+  /** A key held across Alt-Tab would otherwise stick in the worker. */
+  private releaseKeysOnBlur = (): void => {
+    for (const code of this.heldKeys) {
+      this.worker.postMessage({ type: 'key', code, down: false });
+    }
+    this.heldKeys.clear();
+  };
+
+}
+
+/**
+ * Create the module worker with a unique query string.
+ *
+ * Why: with COOP/COEP, a second `new Worker(sameUrl)` revalidates the cached
+ * script and some static servers answer 304 without CORP/COEP headers; WebKit
+ * then rejects the worker. A fresh URL guarantees a 200 with the isolation
+ * headers. (A Blob bootstrap would work in production but breaks Vite's dev
+ * worker module graph under COEP.)
+ */
+function createEngineWorker(): Worker {
+  const url = new URL(engineWorkerUrl, document.baseURI);
+  url.searchParams.set(
+    'v',
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+  );
+  return new Worker(url, { type: 'module' });
+}
+
+export async function createWorkerEngine(
+  config: WorkerEngineConfig,
+): Promise<WorkerEngine> {
+  const audio = await startRingAudio();
+  const worker = createEngineWorker();
+  const engine = new WorkerEngine(worker, config.canvas, audio, config);
+  try {
+    await engine.init(config);
+  } catch (error) {
+    engine.destroy();
+    throw error;
+  }
+  return engine;
+}

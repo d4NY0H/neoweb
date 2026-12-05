@@ -1,0 +1,24 @@
+# dependencies and build outputs
+node_modules/
+dist/
+.tmp/
+build/
+*.tsbuildinfo
+*.tgz
+
+# macOS
+.DS_Store
+
+# ROMs, BIOS archives, disc images — never commit these
+*.neo
+*.zip
+*.cue
+*.bin
+*.chd
+*.iso
+*.mds
+*.mdf
+romset/
+
+# local scratch
+.scratch/
