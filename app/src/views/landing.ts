@@ -546,14 +546,14 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   }
 
   /**
-   * The selection outlives this view (closing a game comes back here), so show
-   * it again. The system stays as it was used; no re-detection.
+   * Closing a game comes back here: the BIOS selection stays and is shown
+   * again, the game is cleared so the next one is picked deliberately.
    */
   async function restoreSelection(): Promise<void> {
-    const { rom, bios, bios2, disc } = state.files;
-    const romFiles = disc.length ? disc : rom ? [rom] : [];
+    state.files.rom = null;
+    state.files.disc = [];
+    const { bios, bios2 } = state.files;
     await Promise.all([
-      romFiles.length ? selectFiles('rom', romFiles) : null,
       bios ? selectFiles('bios', [bios]) : null,
       bios2 ? selectFiles('bios2', [bios2]) : null,
     ]);
