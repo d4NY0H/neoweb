@@ -545,7 +545,22 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     });
   }
 
-  void autoDetectSystem();
+  /**
+   * The selection outlives this view (closing a game comes back here), so show
+   * it again. The system stays as it was used; no re-detection.
+   */
+  async function restoreSelection(): Promise<void> {
+    const { rom, bios, bios2, disc } = state.files;
+    const romFiles = disc.length ? disc : rom ? [rom] : [];
+    await Promise.all([
+      romFiles.length ? selectFiles('rom', romFiles) : null,
+      bios ? selectFiles('bios', [bios]) : null,
+      bios2 ? selectFiles('bios2', [bios2]) : null,
+    ]);
+    if (!disposed) await checkCdBios();
+  }
+
+  void restoreSelection();
 
   return () => {
     disposed = true;
