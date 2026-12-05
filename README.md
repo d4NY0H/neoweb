@@ -11,6 +11,29 @@ compiled to WebAssembly.
 No games or BIOS files are included. The files you pick are read locally and
 never uploaded. Only use dumps you are allowed to use.
 
+## Why neoweb
+
+- **Nothing to install.** Open the page, pick your files, play.
+- **Arcade, home console and CD** in one place: MVS, AES, Universe BIOS and the
+  Neo Geo CD models.
+- **CD games on your phone.** Discs are streamed from your files, so even a full
+  CD image never has to fit into memory. CHD is supported.
+- **Made for touch.** On-screen pad and buttons that stay clear of the picture,
+  in landscape and portrait, with fullscreen. Gamepads and keyboard work too.
+- **Your files stay yours.** Everything runs on your device: no upload, no
+  account, no ads, no tracking scripts.
+- **Saves are kept.** Memory card and backup RAM are stored in your browser.
+- **Accurate core.** Emulation by [Geolith](https://gitlab.com/jgemu/geolith).
+
+## Low latency by design
+
+- Emulation follows the audio clock and keeps only 2–3 frames (about 34–51 ms)
+  of sound queued. Your device's own audio output delay comes on top.
+- The emulator runs in its own thread and draws straight to the screen, so the
+  page interface does not hold up a frame.
+- Touch presses reach the emulator as soon as your finger lands; there is no
+  tap delay.
+
 ## What you need
 
 | What | Files |
