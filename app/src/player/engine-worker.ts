@@ -294,9 +294,14 @@ scope.addEventListener('message', (event) => {
     case 'gamepad':
       engine?.setGamepadState(message.masks, message.sys);
       break;
-    case 'audio-state':
+    case 'audio-state': {
+      const prev = audioState;
       audioState = message.state;
+      if (audioState === 'running' && prev !== 'running' && ringControl) {
+        Atomics.store(ringControl, CONTROL_READ, Atomics.load(ringControl, 0));
+      }
       break;
+    }
     case 'start':
       try {
         engine?.start();

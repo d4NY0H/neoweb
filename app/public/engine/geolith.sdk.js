@@ -170,6 +170,12 @@ class GeolithSink extends AudioWorkletProcessor {
     this.underruns = 0;
     this.hadData = false;
     this.port.onmessage = (e) => {
+      if (e.data === 'flush') {
+        this.r = 0;
+        this.w = 0;
+        this.hadData = false;
+        return;
+      }
       const s = e.data; // Int16Array, interleaved stereo
       const frames = s.length >> 1;
       for (let i = 0; i < frames; i++) {
@@ -1007,7 +1013,7 @@ export async function load(config) {
         for (let i = 0; i < count; i++) {
             mod._geowasm_skip_render(i < count - 1 ? 1 : 0);
             const samps = mod._geowasm_exec();
-            if (samps > 0) {
+            if (samps > 0 && audioCtx.state === 'running') {
                 const ptr = mod._geowasm_audio_ptr();
                 const chunk = mod.HEAP16.slice(ptr >> 1, (ptr >> 1) + samps);
                 sink.port.postMessage(chunk, [chunk.buffer]);
@@ -1053,6 +1059,7 @@ export async function load(config) {
         wallClockStart = 0;
         underrunsSeen = readUnderruns();
         if (audioCtx.state === 'running') {
+            sink.port.postMessage('flush');
             runFrames(prefillFrames);
             framesProduced += prefillFrames;
             renderFrame();
