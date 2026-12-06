@@ -477,8 +477,16 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       return;
     }
 
-    // Request fullscreen synchronously inside the click gesture, *before*
-    // navigation/booting, so the browser still counts it as user-initiated.
+    // Request fullscreen and unlock AudioContext synchronously inside the click
+    // gesture, *before* navigation/booting, so Safari counts both as user-initiated.
+    if (typeof AudioContext !== 'undefined') {
+      if (!state.audioContext || state.audioContext.state === 'closed') {
+        state.audioContext = new AudioContext({ latencyHint: 'interactive' });
+      }
+      if (state.audioContext.state === 'suspended') {
+        void state.audioContext.resume();
+      }
+    }
     if (fullscreen) {
       const appRoot = document.getElementById('app') ?? root;
       enterFullscreen(appRoot);

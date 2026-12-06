@@ -743,6 +743,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             ? forcedPresentation
             : 'offscreen';
         log(`presentation: ${presentation}, renderer: ${renderer}`);
+        const preUnlockedAudio = state.audioContext;
+        state.audioContext = null;
         const workerEngine = await createWorkerEngine({
           canvas,
           presentation,
@@ -750,6 +752,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           jsUrl: jsUrl.href,
           wasmUrl,
           assets: { rom, bios, bios2 },
+          audioContext: preUnlockedAudio,
           vfs: discVfs,
           options,
           onEvent: handleEngineEvent,

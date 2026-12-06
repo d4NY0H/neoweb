@@ -32,6 +32,7 @@ export interface WorkerEngineConfig {
   jsUrl: string;
   wasmUrl: string;
   assets: WorkerEngineAssets;
+  audioContext?: AudioContext | null;
   /** Loose disc files for the VFS path (worker only). */
   vfs?: { discPath: string; files: Map<string, Blob> };
   /**
@@ -421,7 +422,7 @@ function createEngineWorker(): Worker {
 export async function createWorkerEngine(
   config: WorkerEngineConfig,
 ): Promise<WorkerEngine> {
-  const audio = await startRingAudio();
+  const audio = await startRingAudio(config.audioContext);
   const worker = createEngineWorker();
   const engine = new WorkerEngine(worker, config.canvas, audio, config);
   try {

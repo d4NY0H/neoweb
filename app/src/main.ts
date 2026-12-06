@@ -15,12 +15,14 @@ export interface AppState {
   files: SelectedFiles;
   system: GeolithSystem;
   engine: GeolithEngine | null;
+  audioContext: AudioContext | null;
 }
 
 export const appState: AppState = {
   files: { rom: null, bios: null, bios2: null, disc: [] },
   system: 'uni',
   engine: null,
+  audioContext: null,
 };
 
 type ViewName = 'landing' | 'player';

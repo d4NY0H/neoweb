@@ -77,24 +77,34 @@ export interface RingAudio {
   ring: AudioRing;
 }
 
+const loadedWorkletContexts = new WeakSet<AudioContext>();
+
 /**
- * Create the main-thread AudioContext and its SAB ring sink. The context can
- * come up suspended; the caller resumes it on the first user gesture and
- * forwards state changes to the worker.
+ * Create (or reuse an already-unlocked) main-thread AudioContext and its SAB
+ * ring sink. Passing a context created synchronously inside a user gesture
+ * avoids Safari's post-await autoplay suspension.
  */
-export async function startRingAudio(): Promise<RingAudio> {
-  const context = new AudioContext({ latencyHint: 'interactive' });
+export async function startRingAudio(
+  existingContext?: AudioContext | null,
+): Promise<RingAudio> {
+  const context =
+    existingContext && existingContext.state !== 'closed'
+      ? existingContext
+      : new AudioContext({ latencyHint: 'interactive' });
   const ring = createAudioRing(context.sampleRate);
-  const url = URL.createObjectURL(
-    new Blob([RING_WORKLET_SOURCE], { type: 'application/javascript' }),
-  );
-  try {
-    await context.audioWorklet.addModule(url);
-  } catch (error) {
-    await context.close();
-    throw error;
-  } finally {
-    URL.revokeObjectURL(url);
+  if (!loadedWorkletContexts.has(context)) {
+    const url = URL.createObjectURL(
+      new Blob([RING_WORKLET_SOURCE], { type: 'application/javascript' }),
+    );
+    try {
+      await context.audioWorklet.addModule(url);
+      loadedWorkletContexts.add(context);
+    } catch (error) {
+      await context.close();
+      throw error;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
   const node = new AudioWorkletNode(context, 'neoweb-ring-sink', {
     numberOfInputs: 0,
