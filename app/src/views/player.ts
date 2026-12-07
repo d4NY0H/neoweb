@@ -2,11 +2,12 @@
  * Player view — hosts the emulator once a ROM/BIOS pair has been chosen.
  *
  * There is no persistent chrome bar: the stage fills the viewport and all
- * session/display actions live in the on-screen controls (fullscreen, menu,
- * close) plus the options menu. On touch devices the controls sit in reserved
- * rails (landscape) or the bottom band (portrait), so the picture is never
- * covered by gameplay controls. The options menu is a transient dialog over
- * the picture and pauses the emulator while it is open.
+ * session/display actions live in the on-screen controls (fullscreen, menu)
+ * plus the options menu, which also holds Close game. On touch devices the
+ * controls sit in reserved rails (landscape) or the bottom band (portrait); in
+ * landscape the picture uses the full stage height, so the rails may overlap
+ * its outer edges. The options menu is a transient dialog over the picture and
+ * pauses the emulator while it is open.
  *
  * Engine artifacts are served statically from `public/engine/` and loaded with
  * a dynamic `import()` (main thread) or a module worker.
@@ -448,7 +449,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   osd = mountOsd(osdContainer, input, {
     menu: () => toggleMenu(),
     fullscreen: () => toggleFullscreenForPlayer(),
-    close: () => void closePlayer(),
   });
   setOsdVisible(osdVisible, false);
   setShowFps(showFps, false);

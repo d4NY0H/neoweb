@@ -4,8 +4,10 @@
  * Layout: one circular 8-way
  * d-pad under the left thumb, an AES-style A/B/C/D arc under the right thumb,
  * Select/Start in the bottom corners and a small utility cluster (fullscreen,
- * menu, close). The controls live in reserved rails (landscape) or the bottom
- * band (portrait), so they never cover the game picture.
+ * menu). Closing the game lives in the options menu, not beside the controls,
+ * so it cannot be hit by accident. The controls live in reserved rails
+ * (landscape) or the bottom band (portrait); in landscape the picture uses the
+ * full height, so the rails may overlap its outer edges.
  *
  * Input is committed synchronously in the pointer event through EngineInput
  * (setPadMask), so there is no rAF/state round-trip between touch and the
@@ -54,13 +56,6 @@ const ICON_MENU = `
     <path d="M4 7h16M4 12h16M4 17h16" />
   </svg>`;
 
-const ICON_CLOSE = `
-  <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
-       stroke="currentColor" stroke-width="2" stroke-linecap="round"
-       aria-hidden="true">
-    <path d="M6 6l12 12M18 6L6 18" />
-  </svg>`;
-
 const OSD_MARKUP = `
   <div class="nw-pad" data-control="dpad" role="group" aria-label="Directional pad, 8-way">
     <button type="button" class="nw-pad__dir nw-pad__dir--up" data-dir="up" aria-label="Up"><span aria-hidden="true">▲</span></button>
@@ -80,14 +75,12 @@ const OSD_MARKUP = `
   <div class="nw-tools" role="group" aria-label="Display and session controls">
     <button type="button" class="nw-tool" data-osd-action="fullscreen" aria-label="Enter fullscreen" aria-pressed="false">${ICON_FULLSCREEN}</button>
     <button type="button" class="nw-tool" data-osd-action="menu" aria-label="Open menu" aria-haspopup="dialog" aria-expanded="false">${ICON_MENU}</button>
-    <button type="button" class="nw-tool nw-tool--close" data-osd-action="close" aria-label="Close game and return to start page">${ICON_CLOSE}</button>
   </div>
 `;
 
 export interface OsdActions {
   menu(): void;
   fullscreen(): void;
-  close(): void;
 }
 
 export interface OsdHandle {
@@ -326,9 +319,6 @@ export function mountOsd(
   // ------------------------------------------------------- utility buttons
   menuButton.addEventListener('click', () => actions.menu());
   fullscreenButton.addEventListener('click', () => actions.fullscreen());
-  container
-    .querySelector<HTMLButtonElement>('[data-osd-action="close"]')
-    ?.addEventListener('click', () => actions.close());
 
   // -------------------------------------------- keyboard / screen-reader path
   // OSD buttons are real buttons. Space/Enter presses the control; the event

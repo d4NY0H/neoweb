@@ -525,9 +525,11 @@ code {
 
 /* ----------------------------------------------------------------- player */
 /* No persistent chrome bar: the stage fills the viewport and every action
-   lives in the OSD (rails/bottom band) or the transient options menu. The
-   stage grid keeps the picture in the middle column, so controls never cover
-   it. */
+   lives in the OSD (rails/bottom band) or the transient options menu. In
+   landscape the canvas spans all three columns so the picture always fills the
+   available height; the OSD then sits over the outer edges of the letterbox,
+   or over the picture itself on screens narrower than picture + rails. In
+   portrait the picture stays above the bottom band. */
 
 .nw-player {
   --nw-bg-2: #050506;
@@ -794,10 +796,6 @@ code {
 
 .nw-tool:hover { background: var(--nw-osd-fill-press); }
 .nw-tool:active { transform: scale(0.95); }
-.nw-tool--close:hover {
-  border-color: var(--nw-red);
-  background: rgba(224, 18, 26, 0.3);
-}
 
 /* Optional FPS HUD. */
 .nw-fps {
@@ -1077,6 +1075,15 @@ code {
 }
 
 /* ---- layout breakpoints ---- */
+
+@media (orientation: landscape) {
+  /* Height first: the picture uses the whole stage. Keeping it in the middle
+     column would shrink it below the available height whenever the two rails
+     are wider than the side letterbox. */
+  .nw-canvas {
+    grid-column: 1 / -1;
+  }
+}
 
 @media (orientation: portrait) {
   .nw-canvas {
