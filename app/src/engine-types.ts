@@ -100,6 +100,12 @@ export interface GeolithEngineConfig {
   vfs?: GeolithVfsDisc;
   /** Present-path hint (`?renderer=`, A/B runs). */
   renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
+  /**
+   * Context created synchronously inside the Start click. Safari suspends
+   * contexts created after an `await`, so the host unlocks one up front and
+   * hands it over; the engine closes it on `destroy()`.
+   */
+  audioContext?: AudioContext | null;
   onEvent?: (event: GeolithEngineEvent) => void;
 }
 

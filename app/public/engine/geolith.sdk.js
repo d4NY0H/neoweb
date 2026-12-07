@@ -218,6 +218,11 @@ class GeolithSink extends AudioWorkletProcessor {
 registerProcessor('geolith-sink', GeolithSink);
 `;
 const scriptLoadCache = new Map();
+/**
+ * Contexts whose `'geolith-sink'` processor is already registered. A host may
+ * hand us a pre-unlocked context; re-registering the processor would throw.
+ */
+const loadedWorkletContexts = new WeakSet();
 /** True in a dedicated worker (no DOM); the SDK then uses ES module import. */
 const isWorkerScope = typeof document === 'undefined';
 /** requestAnimationFrame equivalent; workers use a 4 ms timer loop. */
@@ -611,12 +616,19 @@ export async function load(config) {
         presenterKind = presenterDesynchronized ? '2d-desync' : '2d';
     }
     // ---------------------------------------------------------------- audio
-    const audioCtx = new AudioContext();
+    // Reusing a host context means its worklet module may already be registered;
+    // adding the module twice would throw (duplicate processor name).
+    const audioCtx = config.audioContext && config.audioContext.state !== 'closed'
+        ? config.audioContext
+        : new AudioContext();
     const sampleRate = Math.round(audioCtx.sampleRate);
     const framerate = opts.system === 'mvs' || opts.system === 'uni' ? FRAMERATE_MVS : FRAMERATE_AES;
-    const workletUrl = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'application/javascript' }));
-    await audioCtx.audioWorklet.addModule(workletUrl);
-    URL.revokeObjectURL(workletUrl);
+    if (!loadedWorkletContexts.has(audioCtx)) {
+        const workletUrl = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'application/javascript' }));
+        await audioCtx.audioWorklet.addModule(workletUrl);
+        URL.revokeObjectURL(workletUrl);
+        loadedWorkletContexts.add(audioCtx);
+    }
     const sink = new AudioWorkletNode(audioCtx, 'geolith-sink', {
         numberOfInputs: 0,
         numberOfOutputs: 1,

@@ -379,6 +379,12 @@ registerProcessor('geolith-sink', GeolithSink);
 
 const scriptLoadCache = new Map<string, Promise<void>>();
 
+/**
+ * Contexts whose `'geolith-sink'` processor is already registered. A host may
+ * hand us a pre-unlocked context; re-registering the processor would throw.
+ */
+const loadedWorkletContexts = new WeakSet<AudioContext>();
+
 /** True in a dedicated worker (no DOM); the SDK then uses ES module import. */
 const isWorkerScope = typeof document === 'undefined';
 
@@ -766,6 +772,12 @@ export async function load(
     presentFrame?: GeolithFrameSink;
     /** Present path hint; the host passes it from `?renderer=` (A/B runs). */
     renderer?: GeolithRenderer;
+    /**
+     * Context the host created synchronously inside a user gesture (Safari
+     * suspends contexts created after an `await`). The engine takes ownership
+     * and closes it on `destroy()`. Falls back to a fresh context.
+     */
+    audioContext?: AudioContext | null;
   },
 ): Promise<GeolithEngineInstance> {
   const { assets, onEvent } = config;
@@ -892,16 +904,24 @@ export async function load(
   }
 
   // ---------------------------------------------------------------- audio
-  const audioCtx = new AudioContext();
+  // Reusing a host context means its worklet module may already be registered;
+  // adding the module twice would throw (duplicate processor name).
+  const audioCtx =
+    config.audioContext && config.audioContext.state !== 'closed'
+      ? config.audioContext
+      : new AudioContext();
   const sampleRate = Math.round(audioCtx.sampleRate);
   const framerate =
     opts.system === 'mvs' || opts.system === 'uni' ? FRAMERATE_MVS : FRAMERATE_AES;
 
-  const workletUrl = URL.createObjectURL(
-    new Blob([WORKLET_SOURCE], { type: 'application/javascript' }),
-  );
-  await audioCtx.audioWorklet.addModule(workletUrl);
-  URL.revokeObjectURL(workletUrl);
+  if (!loadedWorkletContexts.has(audioCtx)) {
+    const workletUrl = URL.createObjectURL(
+      new Blob([WORKLET_SOURCE], { type: 'application/javascript' }),
+    );
+    await audioCtx.audioWorklet.addModule(workletUrl);
+    URL.revokeObjectURL(workletUrl);
+    loadedWorkletContexts.add(audioCtx);
+  }
 
   const sink = new AudioWorkletNode(audioCtx, 'geolith-sink', {
     numberOfInputs: 0,

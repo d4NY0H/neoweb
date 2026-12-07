@@ -602,6 +602,18 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   };
 
   async function boot(): Promise<void> {
+    // Landing created this while the Start click gesture was active. Whoever
+    // boots the engine takes ownership; the engine closes it on destroy().
+    const preUnlockedAudio = state.audioContext;
+    state.audioContext = null;
+    // Boot paths that end before an engine exists must not leave the audio
+    // session open. `close()` rejects on a context that is already closed, so
+    // check first (engine teardown also closes it).
+    const releasePreUnlockedAudio = (): void => {
+      if (preUnlockedAudio && preUnlockedAudio.state !== 'closed') {
+        void preUnlockedAudio.close();
+      }
+    };
     try {
       const romFile = state.files.rom;
       const biosFile = state.files.bios;
@@ -642,7 +654,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         const bios2Inspection = await inspectAsset('bios2', bios2File);
         if (bios2Inspection.error) throw new Error(bios2Inspection.error);
       }
-      if (disposed) return;
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
 
       const useWorker = !FORCE_MAIN_ENGINE && canUseWorker();
       engineMode = useWorker ? 'worker' : 'main';
@@ -675,7 +690,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         setOverlay('loading', 'Opening CHD disc…', 'Reading the CHD through the engine VFS.');
         log('streaming chd', romFile.name, formatBytes(romFile.size));
       }
-      if (disposed) return;
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
 
       setOverlay('loading', 'Reading files…', 'Loading ROM and BIOS into memory.');
       const [rom, bios, bios2] = await Promise.all([
@@ -685,7 +703,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         readAssetBytes(biosFile),
         bios2File ? readAssetBytes(bios2File) : Promise.resolve(undefined),
       ]);
-      if (disposed) return;
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
 
       setOverlay('loading', 'Loading engine…', 'Fetching the WebAssembly Geolith core.');
       const sdkUrl = new URL(
@@ -743,8 +764,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             ? forcedPresentation
             : 'offscreen';
         log(`presentation: ${presentation}, renderer: ${renderer}`);
-        const preUnlockedAudio = state.audioContext;
-        state.audioContext = null;
         const workerEngine = await createWorkerEngine({
           canvas,
           presentation,
@@ -780,7 +799,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       }
 
       const sdk = (await import(/* @vite-ignore */ sdkUrl)) as GeolithSdkModule;
-      if (disposed) return;
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
       if (!sdk || typeof sdk.load !== 'function') {
         throw new Error(
           `The Geolith SDK at ${sdkUrl} does not expose load(). Are the engine artifacts present in app/public/engine?`,
@@ -798,6 +820,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         assets: { rom, bios, bios2 },
         options,
         renderer,
+        audioContext: preUnlockedAudio,
         onEvent: handleEngineEvent,
       });
       if (disposed) {
@@ -815,6 +838,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       setStatus('RUNNING');
       log('started');
     } catch (error) {
+      if (!engine) releasePreUnlockedAudio();
       if (disposed) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error('[neoweb] engine boot failed', error);

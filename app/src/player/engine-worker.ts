@@ -23,9 +23,16 @@ import {
   type FrameRing,
 } from './frame-ring';
 
+const CONTROL_WRITE = 0;
 const CONTROL_READ = 1;
 const CONTROL_UNDERRUNS = 2;
 const CONTROL_CONSUMED = 3;
+
+/**
+ * Real `AudioContextState` plus WebKit's `interrupted`. The main thread
+ * forwards the live state; only `running` produces audio.
+ */
+type AudioState = AudioContextState | 'interrupted';
 
 const scope = globalThis as unknown as {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -43,7 +50,7 @@ type WorkerInMessage =
       wasmUrl: string;
       sampleRate: number;
       ringSab: SharedArrayBuffer;
-      audioState: 'running' | 'suspended';
+      audioState: AudioState;
       assets: {
         rom: Uint8Array;
         bios: Uint8Array;
@@ -67,7 +74,7 @@ type WorkerInMessage =
   | { type: 'sys'; mask: number }
   | { type: 'key'; code: string; down: boolean }
   | { type: 'gamepad'; masks: number[]; sys: number }
-  | { type: 'audio-state'; state: 'running' | 'suspended' }
+  | { type: 'audio-state'; state: AudioState }
   | { type: 'start' }
   | { type: 'pause' }
   | { type: 'resume' }
@@ -83,18 +90,22 @@ let ringCapacity = 0;
 let frameRing: FrameRing | null = null;
 let presentedFrames = 0;
 let sampleRate = 48000;
-let audioState: 'running' | 'suspended' = 'suspended';
+let audioState: AudioState = 'suspended';
 
 function post(message: unknown, transfer?: Transferable[]): void {
   scope.postMessage(message, transfer);
 }
 
-/** Producer side of the SAB ring. Drops the chunk if the consumer is behind. */
+/**
+ * Producer side of the SAB ring. Drops the chunk if the consumer is behind.
+ * `read`/`write` are the ring's frame cursor; only the worklet moves `read`,
+ * except for the resume flush below.
+ */
 function writeRing(chunk: Int16Array): void {
   if (!ringControl || !ringData || audioState !== 'running') return;
   const frames = chunk.length >> 1;
   if (frames <= 0) return;
-  const write = Atomics.load(ringControl, 0);
+  const write = Atomics.load(ringControl, CONTROL_WRITE);
   const read = Atomics.load(ringControl, CONTROL_READ);
   if (write - read + frames > ringCapacity) return;
   const start = write % ringCapacity;
@@ -109,7 +120,18 @@ function writeRing(chunk: Int16Array): void {
     ringData[dst] = chunk[i * 2] ?? 0;
     ringData[dst + 1] = chunk[i * 2 + 1] ?? 0;
   }
-  Atomics.store(ringControl, 0, write + frames);
+  Atomics.store(ringControl, CONTROL_WRITE, write + frames);
+}
+
+/**
+ * Drop queued audio and start the cursor at the write head. The worklet
+ * detects the moved cursor (it never rewinds it), so this neither bleeds the
+ * pre-suspend backlog into the resumed stream nor counts as an underrun.
+ */
+function flushRing(): void {
+  if (!ringControl) return;
+  const write = Atomics.load(ringControl, CONTROL_WRITE);
+  Atomics.store(ringControl, CONTROL_READ, write);
 }
 
 /**
@@ -136,7 +158,7 @@ class WorkerAudioContext {
     return sampleRate;
   }
 
-  get state(): 'running' | 'suspended' {
+  get state(): AudioState {
     return audioState;
   }
 
@@ -159,7 +181,7 @@ class WorkerAudioContext {
   /** Audio queued ahead of the consumer, in milliseconds. */
   get queueMs(): number {
     if (!ringControl) return 0;
-    const write = Atomics.load(ringControl, 0);
+    const write = Atomics.load(ringControl, CONTROL_WRITE);
     const read = Atomics.load(ringControl, CONTROL_READ);
     return ((write - read) / sampleRate) * 1000;
   }
@@ -193,7 +215,15 @@ class WorkerAudioContext {
 class WorkerAudioNode {
   readonly port = {
     onmessage: null as ((event: MessageEvent) => void) | null,
-    postMessage: (chunk: Int16Array): void => writeRing(chunk),
+    /**
+     * The SDK posts a `'flush'` sentinel to the worklet on resume. There is no
+     * worklet queue here — the ring flush happens in the control block (see
+     * `flushRing`), so the sentinel must not reach `writeRing` as sample data.
+     */
+    postMessage: (chunk: Int16Array | 'flush'): void => {
+      if (typeof chunk === 'string') return;
+      writeRing(chunk);
+    },
   };
 
   connect<T>(destination: T): T {
@@ -297,9 +327,9 @@ scope.addEventListener('message', (event) => {
     case 'audio-state': {
       const prev = audioState;
       audioState = message.state;
-      if (audioState === 'running' && prev !== 'running' && ringControl) {
-        Atomics.store(ringControl, CONTROL_READ, Atomics.load(ringControl, 0));
-      }
+      // A suspended context stops the worklet, so the ring fills up with audio
+      // from before the pause. Drop it before more frames are produced.
+      if (audioState === 'running' && prev !== 'running') flushRing();
       break;
     }
     case 'start':

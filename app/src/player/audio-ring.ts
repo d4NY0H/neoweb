@@ -39,12 +39,17 @@ class NeowebRingSink extends AudioWorkletProcessor {
     this.data = new Int16Array(sab, 16);
     this.cap = this.data.length >> 1;
     this.hadData = false;
+    this.lastRead = 0;
   }
   process(inputs, outputs) {
     const out = outputs[0];
     const L = out[0];
     const R = out[1] || out[0];
     let r = Atomics.load(this.control, 1);
+    // On resume the producer moves the read cursor forward (flush). Detect it
+    // here so the flushed gap is not misreported as an underrun.
+    if (r !== this.lastRead) this.hadData = false;
+    const startRead = r;
     const w = Atomics.load(this.control, 0);
     let starved = false;
     let consumed = 0;
@@ -62,7 +67,12 @@ class NeowebRingSink extends AudioWorkletProcessor {
       }
       consumed++;
     }
-    Atomics.store(this.control, 1, r);
+    // A flush can land while this quantum runs. Compare-and-swap keeps the
+    // producer's forward jump intact: the store only happens if the cursor is
+    // still where this quantum started, so a concurrent flush always wins
+    // instead of being rewound by a late store.
+    Atomics.compareExchange(this.control, 1, startRead, r);
+    this.lastRead = r;
     Atomics.store(this.control, 3, Atomics.load(this.control, 3) + consumed);
     if (starved) Atomics.add(this.control, 2, 1);
     return true;
