@@ -552,7 +552,10 @@ code {
   --nw-pad: 136px;
   --nw-face: 56px;
   --nw-face-gap: 8px;
-  --nw-face-cluster: calc(3 * var(--nw-face) + 2 * var(--nw-face-gap) + 8px);
+  /* Neo Geo CD diamond: four buttons on the cardinal points of a square. Two
+     buttons + four gaps per side keep a few pixels of air between diagonal
+     neighbours while staying narrow enough for the landscape rail. */
+  --nw-face-cluster: calc(2 * var(--nw-face) + 4 * var(--nw-face-gap));
   --nw-bottom-h: 44px;
   --nw-bottom-gap: 8px;
 
@@ -698,21 +701,18 @@ code {
   pointer-events: none;
 }
 
+/* Diamond cluster: D on top, B right, A bottom, C left (Neo Geo CD pad). */
 .nw-face {
   position: absolute;
   right: var(--nw-edge);
   bottom: calc(var(--nw-bottom-h) + var(--nw-bottom-gap) + 12px);
-  display: grid;
-  grid-template-columns: repeat(3, var(--nw-face));
-  grid-template-rows: repeat(2, var(--nw-face));
-  column-gap: var(--nw-face-gap);
-  row-gap: var(--nw-face-gap);
   width: var(--nw-face-cluster);
-  height: calc(2 * var(--nw-face) + var(--nw-face-gap));
+  height: var(--nw-face-cluster);
   touch-action: none;
 }
 
 .nw-face__btn {
+  position: absolute;
   width: var(--nw-face);
   height: var(--nw-face);
   margin: 0;
@@ -731,10 +731,10 @@ code {
   transition: background 120ms, transform 120ms;
 }
 
-.nw-face__btn--a { --nw-face-color: var(--nw-btn-a); grid-area: 1 / 1; }
-.nw-face__btn--b { --nw-face-color: var(--nw-btn-b); grid-area: 1 / 2; }
-.nw-face__btn--c { --nw-face-color: var(--nw-btn-c); grid-area: 1 / 3; }
-.nw-face__btn--d { --nw-face-color: var(--nw-btn-d); grid-area: 2 / 3; margin-left: 8px; }
+.nw-face__btn--a { --nw-face-color: var(--nw-btn-a); bottom: 0; left: calc(50% - var(--nw-face) / 2); }
+.nw-face__btn--b { --nw-face-color: var(--nw-btn-b); top: calc(50% - var(--nw-face) / 2); right: 0; }
+.nw-face__btn--c { --nw-face-color: var(--nw-btn-c); top: calc(50% - var(--nw-face) / 2); left: 0; }
+.nw-face__btn--d { --nw-face-color: var(--nw-btn-d); top: 0; left: calc(50% - var(--nw-face) / 2); }
 
 .nw-face__btn.is-pressed {
   background: var(--nw-osd-fill-press);
@@ -1123,7 +1123,7 @@ code {
   .nw-player {
     --nw-edge: 12px;
     --nw-rail-l: 168px;
-    --nw-rail-r: 216px;
+    --nw-rail-r: 168px;
     --nw-pad: 144px;
     --nw-face: 56px;
     --nw-face-gap: 8px;
@@ -1157,7 +1157,7 @@ code {
   .nw-player {
     --nw-edge: 10px;
     --nw-rail-l: 140px;
-    --nw-rail-r: 184px;
+    --nw-rail-r: 140px;
     --nw-pad: 120px;
     --nw-face: 48px;
     --nw-face-gap: 6px;
@@ -1195,7 +1195,7 @@ code {
 
   .nw-player.nw-osd-visible {
     --nw-rail-l: 192px;
-    --nw-rail-r: 240px;
+    --nw-rail-r: 192px;
   }
 
   .nw-player.nw-osd-visible .nw-pad {

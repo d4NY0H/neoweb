@@ -2,12 +2,13 @@
  * On-screen touch controls (OSD).
  *
  * Layout: one circular 8-way
- * d-pad under the left thumb, an AES-style A/B/C/D arc under the right thumb,
- * Select/Start in the bottom corners and a small utility cluster (fullscreen,
- * menu). Closing the game lives in the options menu, not beside the controls,
- * so it cannot be hit by accident. The controls live in reserved rails
- * (landscape) or the bottom band (portrait); in landscape the picture uses the
- * full height, so the rails may overlap its outer edges.
+ * d-pad under the left thumb, a Neo Geo CD diamond (D top, B right, A bottom,
+ * C left) under the right thumb, Select/Start in the bottom corners and a
+ * small utility cluster (fullscreen, menu). Closing the game lives in the
+ * options menu, not beside the controls, so it cannot be hit by accident. The
+ * controls live in reserved rails (landscape) or the bottom band (portrait);
+ * in landscape the picture uses the full height, so the rails may overlap its
+ * outer edges.
  *
  * Input is committed synchronously in the pointer event through EngineInput
  * (setPadMask), so there is no rAF/state round-trip between touch and the
