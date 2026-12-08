@@ -186,23 +186,6 @@ export interface SelectedFiles {
   disc: File[];
 }
 
-/**
- * Guess which slot a dropped file belongs in. Dragging is a convenience: ROMs
- * are `.neo`; zips fill the BIOS slots first, then the CD ROM slot, then the
- * optional second BIOS. Anything ambiguous can be corrected with the pickers.
- */
-export function guessSlotForDrop(
-  file: File,
-  system: GeolithSystem,
-  selected: SelectedFiles,
-): AssetSlot {
-  if (extensionOf(file.name) === '.neo') return 'rom';
-  if (!selected.bios) return 'bios';
-  if (isCdSystem(system) && !selected.bios2) return 'bios2';
-  if (!selected.rom) return 'rom';
-  return 'bios2';
-}
-
 /* ------------------------------------------------------- dropped file routing */
 
 /** Subset of engine/geolith.disc.ts that the app needs for zip inspection. */
@@ -256,7 +239,15 @@ export const MAX_BIOS_ZIP_BYTES = 32 * 1024 * 1024;
 
 const DISC_MEMBER_RE = /\.(cue|iso|chd)$/i;
 const CD_MAIN_MEMBERS = ['front-sp1.bin', 'top-sp1.bin'];
-const AUX_MEMBERS = ['000-lo.lo', '236-bios.sp1'];
+const IRRMAZE_AUX_MEMBERS = ['236-bios.sp1'];
+/**
+ * Cartridge main BIOS members. The set is deliberately broad because trimmed
+ * MAME sets keep only some of them; the sfix/sm1 pair is the fallback in
+ * `routeBiosFiles`. 000-lo.lo alone is *not* a marker: neogeo.zip, aes.zip and
+ * neocdz.zip all carry it.
+ */
+const CART_MAIN_RE =
+  /^(sp-.*\.sp1|sp1?[-.].*\.(bin|sp1|rom)|vs-bios\.rom|japan-.*\.bin|neo-epo\.bin|neo-po\.bin|neodebug\.rom|uni-bios_.*\.rom|sp1\.jipan\.1024)$/i;
 
 function memberNames(names: string[] | null): string[] {
   return (names ?? []).map((n) => {
@@ -265,119 +256,133 @@ function memberNames(names: string[] | null): string[] {
   });
 }
 
-/**
- * Classify a dropped file into a slot. Unlike a "first empty slot" heuristic
- * this actually looks inside the archive: a disc zip, a flat neocd.zip, a
- * neocdz.zip and a cartridge BIOS all have different members, so a multi-file
- * drop lands in the right slots regardless of order.
- */
-export async function classifyDroppedFile(
-  file: File,
-  _system: GeolithSystem,
-): Promise<AssetSlot> {
+type BiosKind = 'front' | 'neocdz' | 'cart' | 'irrmaze' | 'stray';
+
+export interface BiosPair {
+  /** Main BIOS zip (or the only one). */
+  main: File | null;
+  /** Second BIOS: neocdz.zip for cdf/cdt, irrmaze.zip for The Irritating Maze. */
+  aux: File | null;
+  /** A picked file that is not a BIOS (a game, a disc image, a huge archive). */
+  stray: File | null;
+  /** False when the new selection held no BIOS at all (only a stray file). */
+  picked: boolean;
+}
+
+/** Classify a zip once per File object; the same files are re-routed often. */
+const biosKindCache = new WeakMap<File, BiosKind>();
+
+async function biosKind(file: File): Promise<BiosKind> {
+  const cached = biosKindCache.get(file);
+  if (cached) return cached;
+
   const extension = extensionOf(file.name);
-  if (extension === '.neo') return 'rom';
-  if (extension !== '.zip' && extension !== '') return 'bios';
-
-  // Big archives are disc images; reading a 700 MB image just to list names
-  // would be wasteful.
-  if (file.size > MAX_BIOS_ZIP_BYTES) return 'rom';
-
-  const names = memberNames(await readZipMemberNames(file));
-  if (names.length === 0) return 'bios';
-
-  if (names.some((n) => DISC_MEMBER_RE.test(n))) return 'rom';
-
-  // CDZ BIOS: neocdz.zip carries neocd.bin. For the front/top loaders that set
-  // is the *auxiliary* BIOS (it also carries 000-lo.lo), while their main BIOS
-  // is neocd.zip with front-sp1.bin / top-sp1.bin.
-  if (names.includes('neocd.bin')) return 'bios';
-  if (names.some((n) => CD_MAIN_MEMBERS.includes(n))) return 'bios';
-  if (names.some((n) => AUX_MEMBERS.includes(n))) return 'bios2';
-  return 'bios';
-}
-
-/**
- * Route one dropped file. Same rules as `assignDroppedFiles`, but aware of the
- * current selection so the two CD BIOS zips do not overwrite each other: with
- * neocd.zip already in BIOS, a dropped neocdz.zip belongs in BIOS2.
- */
-export async function routeSingleDroppedFile(
-  file: File,
-  system: GeolithSystem,
-  selected: SelectedFiles,
-): Promise<AssetSlot> {
-  const slot = await classifyDroppedFile(file, system);
-  if (
-    slot === 'bios' &&
-    (system === 'cdf' || system === 'cdt') &&
-    selected.bios &&
-    !selected.bios2
-  ) {
+  let kind: BiosKind;
+  if (extension !== '.zip' && extension !== '') {
+    kind = 'stray';
+  } else if (file.size > MAX_BIOS_ZIP_BYTES) {
+    kind = 'stray';
+  } else {
     const names = memberNames(await readZipMemberNames(file));
-    const existing = memberNames(await readZipMemberNames(selected.bios));
-    const canBeAux =
-      names.includes('neocd.bin') && !names.some((n) => CD_MAIN_MEMBERS.includes(n));
-    const existingIsMain = existing.some((n) => CD_MAIN_MEMBERS.includes(n));
-    if (canBeAux && existingIsMain) return 'bios2';
-  }
-  return slot;
-}
-
-export interface DropAssignment {
-  file: File;
-  slot: AssetSlot;
-}
-
-/**
- * Route a multi-file drop into the ROM / BIOS / BIOS2 slots. Collisions are
- * resolved by moving the later file to a free slot; for the CD front/top
- * loaders a main and an auxiliary BIOS that arrived in the wrong slots are
- * swapped instead of being rejected.
- */
-export async function assignDroppedFiles(
-  files: File[],
-  system: GeolithSystem,
-): Promise<DropAssignment[]> {
-  const classified: Array<{ file: File; slot: AssetSlot }> = [];
-  for (const file of files) {
-    classified.push({ file, slot: await classifyDroppedFile(file, system) });
-  }
-
-  // A drop is a new selection: each file takes its classified slot even when
-  // that slot already held a file (dragging a new game should replace the old
-  // one). Only files that claim the *same* slot within one drop spill over.
-  const order: AssetSlot[] = ['rom', 'bios', 'bios2'];
-  const claimed = new Map<AssetSlot, File>();
-  const assignments: DropAssignment[] = [];
-  for (const candidate of classified) {
-    let slot: AssetSlot | null = claimed.has(candidate.slot)
-      ? (order.find((candidate) => !claimed.has(candidate)) ?? null)
-      : candidate.slot;
-    if (!slot) break;
-    claimed.set(slot, candidate.file);
-    assignments.push({ file: candidate.file, slot });
-  }
-
-  // cdf/cdt: neocdz.zip (neocd.bin + 000-lo.lo) is the aux set and neocd.zip
-  // (front/top-sp1.bin) is the main one. Swap if the drop order got them mixed.
-  if (system === 'cdf' || system === 'cdt') {
-    const main = assignments.find((a) => a.slot === 'bios');
-    const aux = assignments.find((a) => a.slot === 'bios2');
-    if (main && aux) {
-      const mainNames = memberNames(await readZipMemberNames(main.file));
-      const auxNames = memberNames(await readZipMemberNames(aux.file));
-      const mainIsAux =
-        mainNames.includes('neocd.bin') && !mainNames.some((n) => CD_MAIN_MEMBERS.includes(n));
-      const auxIsMain = auxNames.some((n) => CD_MAIN_MEMBERS.includes(n));
-      if (mainIsAux && auxIsMain) {
-        main.slot = 'bios2';
-        aux.slot = 'bios';
-        assignments.sort((a, b) => (a.slot < b.slot ? -1 : 1));
-      }
+    if (names.some((name) => DISC_MEMBER_RE.test(name))) {
+      kind = 'stray';
+    } else if (names.some((name) => CD_MAIN_MEMBERS.includes(name))) {
+      kind = 'front';
+    } else if (names.includes('neocd.bin')) {
+      kind = 'neocdz';
+    } else if (names.some((name) => IRRMAZE_AUX_MEMBERS.includes(name))) {
+      // Before the cartridge markers: a non-merged irrmaze.zip also inherits
+      // sfix/sm1 and other shared ROMs from its parent set.
+      kind = 'irrmaze';
+    } else if (
+      names.some((name) => CART_MAIN_RE.test(name)) ||
+      (names.includes('sfix.sfix') && names.includes('sm1.sm1'))
+    ) {
+      kind = 'cart';
+    } else {
+      // An unreadable or unknown zip: let validation explain it as the main one.
+      kind = 'cart';
     }
   }
-  return assignments;
+  biosKindCache.set(file, kind);
+  return kind;
+}
+
+/**
+ * Route the picked files into the two BIOS slots from their contents alone.
+ *
+ * Deliberately independent of the hardware selector: a front/top-loader set
+ * plus a neocdz set is always main + second BIOS, in either order, even while
+ * the selector still says "Universe BIOS" — the system is derived afterwards.
+ *
+ * `existing` keeps the complementary slot across picks, so the second CD zip
+ * can be added later. A new main family (a cartridge set after a CD set, or
+ * the other way round) replaces the old one.
+ */
+export async function routeBiosFiles(
+  files: readonly File[],
+  existing: readonly File[] = [],
+): Promise<BiosPair> {
+  const picked = new Map<BiosKind, File>();
+  let stray: File | null = null;
+  for (const file of files) {
+    const kind = await biosKind(file);
+    if (kind === 'stray') {
+      stray = stray ?? file;
+      continue;
+    }
+    if (!picked.has(kind)) picked.set(kind, file);
+  }
+
+  const kinds = new Map<BiosKind, File>();
+  for (const file of existing) {
+    const kind = await biosKind(file);
+    if (kind !== 'stray' && !kinds.has(kind)) kinds.set(kind, file);
+  }
+
+  // A new main family replaces the old one, but only across families: a new
+  // front/top set keeps an existing neocdz set so the pair can complete.
+  const pickedMainKind = picked.has('front')
+    ? 'front'
+    : picked.has('cart')
+      ? 'cart'
+      : picked.has('neocdz')
+        ? 'neocdz'
+        : null;
+  if (pickedMainKind === 'cart') {
+    kinds.delete('front');
+    kinds.delete('neocdz');
+  } else if (pickedMainKind === 'front') {
+    // Keep an existing neocdz set: it becomes the second BIOS of the pair.
+    kinds.delete('cart');
+  } else if (pickedMainKind === 'neocdz' && !kinds.has('front')) {
+    kinds.delete('cart');
+  }
+  // A new CD main (front/top or neocdz) replaces an old Irritating Maze
+  // auxiliary; a cartridge main keeps it, because that is the pairing the
+  // "second BIOS without main" hint asks the user to complete.
+  if (
+    (pickedMainKind === 'front' || pickedMainKind === 'neocdz') &&
+    !picked.has('irrmaze')
+  ) {
+    kinds.delete('irrmaze');
+  }
+
+  // Overlay the new pick last, so files picked together never cancel each other.
+  for (const [kind, file] of picked) kinds.set(kind, file);
+
+  const front = kinds.get('front') ?? null;
+  const neocdz = kinds.get('neocdz') ?? null;
+  const cart = kinds.get('cart') ?? null;
+  const irrmaze = kinds.get('irrmaze') ?? null;
+
+  const hasPicked = picked.size > 0;
+  if (front && neocdz) return { main: front, aux: neocdz, stray, picked: hasPicked };
+  if (front) return { main: front, aux: irrmaze, stray, picked: hasPicked };
+  if (cart) return { main: cart, aux: irrmaze, stray, picked: hasPicked };
+  if (neocdz) return { main: neocdz, aux: irrmaze, stray, picked: hasPicked };
+  if (irrmaze) return { main: null, aux: irrmaze, stray, picked: hasPicked };
+  return { main: null, aux: null, stray, picked: hasPicked };
 }
 
 /**

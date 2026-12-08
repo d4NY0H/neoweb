@@ -61,7 +61,9 @@ into memory as a whole.
 
 1. Choose the game in the **ROM** row. For a CD in `.cue` form, select all its
    files at once (on iOS: tap one file, then *Select All*).
-2. Choose the BIOS zip, and the system under *Hardware* if needed.
+2. Choose the BIOS zip in the BIOS row, and the system under *Hardware* if
+   needed. The row takes one zip, or both for the CD front/top loaders
+   (select `neocd.zip` and `neocdz.zip` together).
 3. Press **Start in fullscreen** or **Start windowed**.
 
 Touch controls appear on phones and tablets. Gamepads work out of the box.
