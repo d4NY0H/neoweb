@@ -227,7 +227,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     osdPreference = visible ? 'on' : 'off';
     writeStored(OSD_FORCE_KEY, visible ? 'on' : 'off');
     if (!visible) {
-      showToast('Touch controls hidden — two-finger tap for the menu.', 5000);
+      showToast('Touch controls hidden — double-tap the picture for the menu.', 5000);
     }
   }
 
@@ -511,22 +511,42 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (event.target.closest('[data-action="close"]')) void closePlayer();
   });
 
-  // Two-finger tap on the game surface opens the menu (works when all touch
-  // controls are hidden). Fingers on actual controls do not count.
-  const touchDowns = new Map<number, number>();
+  // Double-tap on the picture opens the menu, but only while the touch
+  // controls are hidden: the visible OSD has its own menu button, and a
+  // near-miss around a button must not open the menu. The two taps must land
+  // close together within a short window, so taps in different corners do not
+  // count.
+  const DOUBLE_TAP_MS = 350;
+  const DOUBLE_TAP_SLOP_PX = 32;
+  let lastTapAt = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch' || menuOpen || !booted) return;
+    if (
+      event.pointerType !== 'touch' ||
+      menuOpen ||
+      !booted ||
+      osdVisible
+    ) {
+      return;
+    }
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('.nw-osd') || target?.closest('.nw-menu')) return;
     const now = performance.now();
-    touchDowns.set(event.pointerId, now);
-    for (const [id, time] of touchDowns) {
-      if (now - time > 350) touchDowns.delete(id);
-    }
-    if (touchDowns.size >= 2) {
-      touchDowns.clear();
+    const dx = event.clientX - lastTapX;
+    const dy = event.clientY - lastTapY;
+    if (
+      lastTapAt !== 0 &&
+      now - lastTapAt <= DOUBLE_TAP_MS &&
+      dx * dx + dy * dy <= DOUBLE_TAP_SLOP_PX * DOUBLE_TAP_SLOP_PX
+    ) {
+      lastTapAt = 0;
       openMenu();
+      return;
     }
+    lastTapAt = now;
+    lastTapX = event.clientX;
+    lastTapY = event.clientY;
   };
   playerElement.addEventListener('pointerdown', onPointerDown, {
     passive: true,
