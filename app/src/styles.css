@@ -320,39 +320,6 @@ code {
 }
 
 /* Drag & drop */
-.dropzone {
-  padding: clamp(20px, 4vw, 34px) var(--space-2);
-  border: 1px dashed rgba(246, 185, 0, 0.45);
-  border-radius: var(--radius);
-  background: rgba(255, 255, 255, 0.02);
-  text-align: center;
-  cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
-}
-
-.dropzone:hover,
-.dropzone.is-dragover {
-  border-color: var(--accent);
-  background: rgba(224, 18, 26, 0.09);
-}
-
-.dropzone.is-dragover {
-  box-shadow: inset 0 0 0 1px rgba(224, 18, 26, 0.55);
-}
-
-.dropzone-title {
-  font-weight: 600;
-}
-
-.dropzone-hint {
-  margin-top: 4px;
-  color: var(--text-dim);
-  font-size: 0.8rem;
-}
-
 .drop-summary {
   min-height: 1.2em;
   color: var(--text-muted);

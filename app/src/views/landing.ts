@@ -245,6 +245,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   let disposed = false;
   /** Invalidates a running checkCdBios when a pick or system change wins. */
   let cdBiosToken = 0;
+  /** In-flight post-selection validation; Start must wait for it to settle. */
+  let validating = 0;
   /** Non-blocking note for a stray file dropped on the BIOS row. */
   let biosNote: string | null = null;
   /** Last ROM row status; the required text overrides it while Start is active. */
@@ -609,17 +611,31 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     renderBiosStatus();
   }
 
-  function start(fullscreen: boolean): void {
-    startAttempt = true;
-    renderRomStatus();
-    renderBiosStatus();
-    updateMarks();
+  /**
+   * Run the post-selection tail (auto-detect, CD BIOS check, status render)
+   * while keeping Start blocked. A counter, not a boolean, so overlapping and
+   * stale pipelines each release only their own slot.
+   */
+  async function withValidation<T>(run: () => Promise<T>): Promise<T> {
+    validating++;
+    try {
+      return await run();
+    } finally {
+      validating--;
+    }
+  }
 
-    if (pending.size > 0) {
+  function start(fullscreen: boolean): void {
+    if (pending.size > 0 || validating > 0) {
       dropSummary.textContent =
         'Still checking the selected files — try again in a moment.';
       return;
     }
+
+    startAttempt = true;
+    renderRomStatus();
+    renderBiosStatus();
+    updateMarks();
 
     const blocker = firstBlocker();
     if (blocker) {
@@ -649,11 +665,14 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   inputs.rom.addEventListener('change', () => {
     const picked = [...(inputs.rom.files ?? [])];
     inputs.rom.value = '';
-    void selectRomFiles(picked).then(async () => {
+    void selectRomFiles(picked).then(async (applied) => {
+      if (applied === null) return;
       biosNote = null;
-      await autoDetectSystem();
-      await checkCdBios();
-      renderBiosStatus();
+      await withValidation(async () => {
+        await autoDetectSystem();
+        await checkCdBios();
+        renderBiosStatus();
+      });
     });
   });
   inputs.bios.addEventListener('change', () => {
@@ -661,9 +680,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     inputs.bios.value = '';
     void selectBiosFiles(picked).then(async (applied) => {
       if (applied === null) return;
-      await autoDetectSystem();
-      await checkCdBios();
-      renderBiosStatus();
+      await withValidation(async () => {
+        await autoDetectSystem();
+        await checkCdBios();
+        renderBiosStatus();
+      });
     });
   });
   for (const slot of ROW_SLOTS) {
@@ -684,9 +705,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       if (result === null) return;
       applied = result;
     }
-    await autoDetectSystem();
-    await checkCdBios();
-    renderBiosStatus();
+    await withValidation(async () => {
+      await autoDetectSystem();
+      await checkCdBios();
+      renderBiosStatus();
+    });
     const names =
       files.length > 1 ? `${files.length} files` : (files[0]?.name ?? 'file');
     dropSummary.textContent = applied
@@ -723,8 +746,10 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     );
     void selectBiosFiles(current).then(async (applied) => {
       if (applied === null) return;
-      await checkCdBios();
-      renderBiosStatus();
+      await withValidation(async () => {
+        await checkCdBios();
+        renderBiosStatus();
+      });
     });
   });
 
@@ -747,7 +772,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     if (bios || bios2) {
       await selectBiosFiles([bios, bios2].filter((file): file is File => !!file));
     }
-    if (!disposed) await checkCdBios();
+    if (!disposed) await withValidation(() => checkCdBios());
   }
 
   void restoreSelection();
