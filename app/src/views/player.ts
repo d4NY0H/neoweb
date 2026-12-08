@@ -42,6 +42,8 @@ import { mountOsd, type OsdHandle } from './osd';
 const OSD_FORCE_KEY = 'neoweb.osd.force';
 /** FPS HUD preference, persisted per browser. */
 const FPS_KEY = 'neoweb.hud.fps';
+/** Optional CRT scanline overlay, persisted per browser. Default off. */
+const SCANLINES_KEY = 'neoweb.crt.scanlines';
 
 /** Escape hatch for development: ?engine=main forces the main-thread path. */
 const FORCE_MAIN_ENGINE =
@@ -76,6 +78,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     <section class="nw-player" data-player tabindex="-1">
       <div class="nw-stage" data-stage>
         <canvas class="nw-canvas" data-canvas role="img" aria-label="Game screen"></canvas>
+        <div class="nw-crt" data-crt hidden aria-hidden="true"></div>
         <div class="nw-osd" data-osd role="group" aria-label="On-screen game controls"></div>
         <div class="nw-fps" data-fps hidden aria-hidden="true"></div>
       </div>
@@ -115,6 +118,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
               <span>Touch controls</span>
               <span class="nw-switch__track" aria-hidden="true"></span>
             </button>
+            <button type="button" class="nw-switch" data-switch="scanlines" role="switch" aria-checked="false">
+              <span>Scanlines</span>
+              <span class="nw-switch__track" aria-hidden="true"></span>
+            </button>
           </section>
 
           <section class="nw-menu__section" aria-labelledby="nw-menu-session">
@@ -142,7 +149,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   };
 
   const playerElement = query<HTMLElement>('[data-player]');
+  const stage = query<HTMLDivElement>('[data-stage]');
   const canvas = query<HTMLCanvasElement>('[data-canvas]');
+  const crt = query<HTMLDivElement>('[data-crt]');
   const overlay = query<HTMLDivElement>('[data-overlay]');
   const overlayTitle = query<HTMLHeadingElement>('[data-overlay-title]');
   const overlayDetail = query<HTMLParagraphElement>('[data-overlay-detail]');
@@ -157,6 +166,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   );
   const fpsSwitch = query<HTMLButtonElement>('[data-switch="fps"]');
   const controlsSwitch = query<HTMLButtonElement>('[data-switch="controls"]');
+  const scanlinesSwitch = query<HTMLButtonElement>('[data-switch="scanlines"]');
   const fpsHud = query<HTMLDivElement>('[data-fps]');
   const statusElement = query<HTMLSpanElement>('[data-status]');
   const toast = query<HTMLDivElement>('[data-toast]');
@@ -197,6 +207,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     storedOsd === 'on' || storedOsd === 'off' ? storedOsd : null;
   let osdVisible = osdPreference ? osdPreference === 'on' : !hasFinePointer;
   let showFps = readStored(FPS_KEY) === 'on';
+  let showScanlines = readStored(SCANLINES_KEY) === '1';
+  /** True once the engine has set a real canvas size (not the HTML default). */
+  let pictureSized = false;
   let autoHiddenForGamepad = false;
 
   function setStatus(text: string): void {
@@ -216,6 +229,63 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (persist) writeStored(FPS_KEY, value ? 'on' : 'off');
     renderFps();
   }
+
+  // ------------------------------------------------------- scanline overlay
+  /**
+   * Places the scanline overlay over the picture only: the canvas element is
+   * letterboxed by `object-fit: contain`, so its own box can include black
+   * bars and rails. Compute the contained rect from the intrinsic aspect
+   * (set by the engine to the cropped picture) and position in stage CSS px.
+   * Runs only on resize/toggle, never per frame.
+   */
+  function positionScanlines(): void {
+    const stageRect = stage.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+    // The intrinsic picture aspect is unknown until the engine sets the canvas
+    // size. Until then the canvas keeps the HTML default 300x150; treat that
+    // as unsized and use the Neo Geo resolution instead, so the overlay is
+    // never positioned for a 2:1 picture.
+    const intrinsicWidth = pictureSized && canvas.width > 0 ? canvas.width : 304;
+    const intrinsicHeight = pictureSized && canvas.height > 0 ? canvas.height : 224;
+    const scale = Math.min(
+      canvasRect.width / intrinsicWidth,
+      canvasRect.height / intrinsicHeight,
+    );
+    const width = intrinsicWidth * scale;
+    const height = intrinsicHeight * scale;
+    crt.style.left = `${canvasRect.left - stageRect.left + (canvasRect.width - width) / 2}px`;
+    crt.style.top = `${canvasRect.top - stageRect.top + (canvasRect.height - height) / 2}px`;
+    crt.style.width = `${width}px`;
+    crt.style.height = `${height}px`;
+  }
+
+  function setScanlines(value: boolean, persist: boolean): void {
+    showScanlines = value;
+    scanlinesSwitch.setAttribute('aria-checked', String(value));
+    crt.hidden = !value;
+    if (persist) writeStored(SCANLINES_KEY, value ? '1' : '0');
+    if (value) positionScanlines();
+  }
+
+  const canvasResizeObserver = new ResizeObserver(() => positionScanlines());
+  canvasResizeObserver.observe(canvas);
+  // The offscreen worker propagates the picture size to the placeholder canvas
+  // asynchronously, so the element box can be laid out before the intrinsic
+  // aspect is known. The HTML default 300x150 means "not sized yet"; the crop
+  // itself is a fixed overscan option and does not change per game. The
+  // attribute observer also covers the main-thread presentation path.
+  const canvasSizeObserver = new MutationObserver(() => {
+    if (
+      canvas.width > 0 &&
+      canvas.height > 0 &&
+      !(canvas.width === 300 && canvas.height === 150)
+    ) {
+      pictureSized = true;
+    }
+    positionScanlines();
+  });
+  canvasSizeObserver.observe(canvas, { attributeFilter: ['width', 'height'] });
 
   function setOsdVisible(visible: boolean, persist: boolean): void {
     osdVisible = visible;
@@ -253,6 +323,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   function updateMenuState(): void {
     fpsSwitch.setAttribute('aria-checked', String(showFps));
     controlsSwitch.setAttribute('aria-checked', String(osdVisible));
+    scanlinesSwitch.setAttribute('aria-checked', String(showScanlines));
     const fullscreen = isFullscreen();
     menuFullscreenAction.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
     menuFullscreenAction.setAttribute('aria-pressed', String(fullscreen));
@@ -386,6 +457,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       case 'ready':
         setProgress(null);
         setOverlay('hidden');
+        positionScanlines();
         showDegradedNotice();
         syncConnectedGamepad();
         setStatus('RUNNING');
@@ -470,12 +542,16 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   );
   setOsdVisible(osdVisible, false);
   setShowFps(showFps, false);
+  setScanlines(showScanlines, false);
   syncFullscreenUi(isFullscreen());
 
   // Menu switches and actions.
   fpsSwitch.addEventListener('click', () => setShowFps(!showFps, true));
   controlsSwitch.addEventListener('click', () =>
     setOsdVisible(!osdVisible, true),
+  );
+  scanlinesSwitch.addEventListener('click', () =>
+    setScanlines(!showScanlines, true),
   );
   menu.addEventListener('click', (event) => {
     if (event.target === menu) closeMenu();
@@ -851,6 +927,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         state.engine = workerEngine;
         booted = true;
         workerEngine.start();
+        positionScanlines();
         poller.start();
         setOverlay('hidden');
         setStatus('RUNNING');
@@ -893,6 +970,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       state.engine = instance;
       booted = true;
       instance.start();
+      positionScanlines();
       poller.start();
       setOverlay('hidden');
       setStatus('RUNNING');
@@ -924,6 +1002,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     input.releaseAll();
     input.detach();
     poller.destroy();
+    canvasResizeObserver.disconnect();
+    canvasSizeObserver.disconnect();
     osd?.destroy();
     osd = null;
     document.removeEventListener('visibilitychange', onVisibilityChange);
