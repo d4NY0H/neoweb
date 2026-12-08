@@ -236,6 +236,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * letterboxed by `object-fit: contain`, so its own box can include black
    * bars and rails. Compute the contained rect from the intrinsic aspect
    * (set by the engine to the cropped picture) and position in stage CSS px.
+   * The gradient period is one source row (picture height / visible rows), so
+   * the line count stays at the frame's row count at any display size; it is
+   * hidden when the row period would fall below two device pixels.
    * Runs only on resize/toggle, never per frame.
    */
   function positionScanlines(): void {
@@ -258,6 +261,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     crt.style.top = `${canvasRect.top - stageRect.top + (canvasRect.height - height) / 2}px`;
     crt.style.width = `${width}px`;
     crt.style.height = `${height}px`;
+    // One scanline per source row, as CRT shaders do: the period scales with
+    // the picture, so a 224-row frame always shows 224 lines rather than one
+    // line per fixed number of CSS pixels. Overscan can make rows 208-240.
+    const rows = intrinsicHeight;
+    const tile = height / rows;
+    crt.style.setProperty('--nw-scan-tile', `${tile}px`);
+    // Below two device pixels per row the pattern reads as a grey veil, so
+    // hide the overlay. The preference stays on; a bigger picture brings it
+    // back on the next resize/observer pass.
+    const tooSmall = tile * (window.devicePixelRatio || 1) < 2;
+    crt.hidden = !showScanlines || tooSmall;
   }
 
   function setScanlines(value: boolean, persist: boolean): void {
@@ -286,6 +300,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     positionScanlines();
   });
   canvasSizeObserver.observe(canvas, { attributeFilter: ['width', 'height'] });
+  // A DPR/monitor change can alter the device-pixel row period without a
+  // canvas layout change; a window resize is the only signal we get for it.
+  const onWindowResize = (): void => positionScanlines();
+  window.addEventListener('resize', onWindowResize, { passive: true });
 
   function setOsdVisible(visible: boolean, persist: boolean): void {
     osdVisible = visible;
@@ -1004,6 +1022,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     poller.destroy();
     canvasResizeObserver.disconnect();
     canvasSizeObserver.disconnect();
+    window.removeEventListener('resize', onWindowResize);
     osd?.destroy();
     osd = null;
     document.removeEventListener('visibilitychange', onVisibilityChange);

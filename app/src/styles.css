@@ -573,16 +573,18 @@ code {
 /* ---- optional CRT scanline overlay ---- */
 
 /* Static, non-interactive pattern placed by JS over the displayed picture
-   inside the letterboxed canvas. No canvas filters and no per-frame work. */
+   inside the letterboxed canvas. One period is one source row, scaled with the
+   picture, so a 224-row frame always shows 224 lines. No canvas filters or
+   per-frame work. */
 .nw-crt {
   position: absolute;
   z-index: 90;
   pointer-events: none;
   background-image: repeating-linear-gradient(
     to bottom,
-    rgba(0, 0, 0, 0.28) 0,
-    rgba(0, 0, 0, 0) 1.5px,
-    rgba(0, 0, 0, 0) 3px
+    rgba(0, 0, 0, 0.5) 0,
+    rgba(0, 0, 0, 0) calc(var(--nw-scan-tile, 4px) / 2),
+    rgba(0, 0, 0, 0.5) var(--nw-scan-tile, 4px)
   );
 }
 
