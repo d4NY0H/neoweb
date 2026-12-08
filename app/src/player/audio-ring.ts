@@ -5,6 +5,11 @@
  *
  * Layout: [writeFrames, readFrames, underruns, consumedFrames] as Int32, then interleaved
  * Int16 L/R samples. Capacity is two seconds of audio.
+ *
+ * The frame cursors are 32-bit and wrap after ~12.4 hours at 48 kHz, so every
+ * comparison and distance works on unsigned values (`>>> 0`). The queued
+ * distance is always at most the two-second capacity, far below 2^31, which
+ * keeps the wrap harmless.
  */
 
 const CONTROL_WORDS = 4;
@@ -45,21 +50,27 @@ class NeowebRingSink extends AudioWorkletProcessor {
     const out = outputs[0];
     const L = out[0];
     const R = out[1] || out[0];
-    let r = Atomics.load(this.control, 1);
+    // Unsigned cursors: the 32-bit wrap is harmless because the queued
+    // distance is at most the two-second capacity.
+    const storedRead = Atomics.load(this.control, 1);
+    const startRead = storedRead >>> 0;
     // On an audio-state transition the producer moves the read cursor forward
     // (flush). Detect it here so the flushed gap is not misreported as an
     // underrun.
-    if (r !== this.lastRead) this.hadData = false;
-    const startRead = r;
-    const w = Atomics.load(this.control, 0);
+    if (startRead !== this.lastRead) this.hadData = false;
+    const w = Atomics.load(this.control, 0) >>> 0;
+    let avail = (w - startRead) >>> 0;
+    if (avail > this.cap) avail = this.cap;
+    let r = startRead;
     let starved = false;
     let consumed = 0;
     for (let i = 0; i < L.length; i++) {
-      if (r < w) {
+      if (avail > 0) {
         const idx = (r % this.cap) * 2;
         L[i] = this.data[idx] / 32768;
         R[i] = this.data[idx + 1] / 32768;
-        r++;
+        r = (r + 1) >>> 0;
+        avail--;
         this.hadData = true;
       } else {
         L[i] = 0;
@@ -72,7 +83,7 @@ class NeowebRingSink extends AudioWorkletProcessor {
     // producer's forward jump intact: the store only happens if the cursor is
     // still where this quantum started, so a concurrent flush always wins
     // instead of being rewound by a late store.
-    Atomics.compareExchange(this.control, 1, startRead, r);
+    Atomics.compareExchange(this.control, 1, storedRead, r);
     this.lastRead = r;
     Atomics.store(this.control, 3, Atomics.load(this.control, 3) + consumed);
     if (starved) Atomics.add(this.control, 2, 1);

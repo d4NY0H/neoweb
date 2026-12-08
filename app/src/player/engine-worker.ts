@@ -105,9 +105,11 @@ function writeRing(chunk: Int16Array): void {
   if (!ringControl || !ringData || audioState !== 'running') return;
   const frames = chunk.length >> 1;
   if (frames <= 0) return;
-  const write = Atomics.load(ringControl, CONTROL_WRITE);
-  const read = Atomics.load(ringControl, CONTROL_READ);
-  if (write - read + frames > ringCapacity) return;
+  // Unsigned cursors keep the 32-bit wrap harmless; see audio-ring.ts.
+  const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
+  const read = Atomics.load(ringControl, CONTROL_READ) >>> 0;
+  const queued = (write - read) >>> 0;
+  if (queued + frames > ringCapacity) return;
   const start = write % ringCapacity;
   const first = Math.min(frames, ringCapacity - start);
   for (let i = 0; i < first; i++) {
@@ -165,11 +167,21 @@ class WorkerAudioContext {
   /**
    * Audio clock: every frame the worklet output (data or silence) / rate.
    * `read` only advances for real data, so using it would stop the clock on an
-   * underrun and could deadlock the pacer; this counter never stalls.
+   * underrun and could deadlock the pacer; this counter never stalls. It is a
+   * 32-bit counter in the ring, so the clock accumulates deltas instead of
+   * reading it directly — a wrap must not jump the frame deadline backwards.
    */
+  private consumedBase = 0;
+  private lastConsumedRaw = 0;
+
   get currentTime(): number {
     if (!ringControl) return 0;
-    return Atomics.load(ringControl, CONTROL_CONSUMED) / sampleRate;
+    const raw = Atomics.load(ringControl, CONTROL_CONSUMED) >>> 0;
+    const delta = (raw - this.lastConsumedRaw) >>> 0;
+    this.lastConsumedRaw = raw;
+    // A delta of half the range or more is a reset, not real time.
+    if (delta < 0x80000000) this.consumedBase += delta;
+    return this.consumedBase / sampleRate;
   }
 
   /** Underruns counted by the worklet in the SAB control block. */
@@ -181,9 +193,9 @@ class WorkerAudioContext {
   /** Audio queued ahead of the consumer, in milliseconds. */
   get queueMs(): number {
     if (!ringControl) return 0;
-    const write = Atomics.load(ringControl, CONTROL_WRITE);
-    const read = Atomics.load(ringControl, CONTROL_READ);
-    return ((write - read) / sampleRate) * 1000;
+    const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
+    const read = Atomics.load(ringControl, CONTROL_READ) >>> 0;
+    return (((write - read) >>> 0) / sampleRate) * 1000;
   }
 
   createGain(): {

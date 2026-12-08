@@ -304,9 +304,9 @@ export class WorkerEngine implements GeolithEngine {
         if (this.statsWaiters.delete(id)) resolve(null);
       }, 1000);
     });
-    const read = Atomics.load(this.audio.ring.control, 1);
-    const write = Atomics.load(this.audio.ring.control, 0);
-    const queued = write - read;
+    const read = Atomics.load(this.audio.ring.control, 1) >>> 0;
+    const write = Atomics.load(this.audio.ring.control, 0) >>> 0;
+    const queued = (write - read) >>> 0;
     return {
       ...(stats ?? {}),
       presentation: this.presentation,
@@ -340,7 +340,7 @@ export class WorkerEngine implements GeolithEngine {
         this.onError(new Error(message.message));
         return;
       case 'resume-audio':
-        void this.audio.context.resume();
+        void this.audio.context.resume().catch(() => {});
         return;
       case 'stats': {
         const resolve = this.statsWaiters.get(message.id);
@@ -379,8 +379,12 @@ export class WorkerEngine implements GeolithEngine {
     // menu would replay the ring's pre-pause tail for a split second; only an
     // explicit resume() may restart the clock.
     if (this.paused) return;
-    if (this.audio.context.state === 'suspended') {
-      void this.audio.context.resume();
+    // Safari reports system interruptions (calls, Siri) as a non-standard
+    // `interrupted` state; a resume there can still fail until the
+    // interruption ends, hence the catch.
+    const state = this.audio.context.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      void this.audio.context.resume().catch(() => {});
     }
   };
 
