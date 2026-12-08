@@ -797,11 +797,12 @@ code {
 .nw-tool:hover { background: var(--nw-osd-fill-press); }
 .nw-tool:active { transform: scale(0.95); }
 
-/* Optional FPS HUD. */
+/* Optional FPS HUD, always top-centre on every device and in every mode. */
 .nw-fps {
   position: absolute;
   top: 12px;
-  left: var(--nw-edge);
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 120;
   padding: 2px 6px;
   border-radius: 4px;
@@ -1225,12 +1226,6 @@ code {
   width: 100%;
   height: 100%;
   background: var(--bg);
-}
-
-/* Safari on iPad draws an unremovable exit "X" in the top-left corner of the
-   native fullscreen view; keep the FPS HUD clear of it. */
-#app:fullscreen .nw-fps {
-  left: 64px;
 }
 
 /* Fallback used when the Fullscreen API is unavailable/rejected (iOS Safari). */
