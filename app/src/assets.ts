@@ -300,7 +300,8 @@ async function biosKind(file: File): Promise<BiosKind> {
     ) {
       kind = 'cart';
     } else {
-      // An unreadable or unknown zip: let validation explain it as the main one.
+      // An unreadable or unknown zip: treat it as the main BIOS; on CD systems
+      // the engine member check reports it on the BIOS row.
       kind = 'cart';
     }
   }
