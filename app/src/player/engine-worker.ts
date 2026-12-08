@@ -132,7 +132,7 @@ function writeRing(chunk: Int16Array): void {
  */
 function flushRing(): void {
   if (!ringControl) return;
-  const write = Atomics.load(ringControl, CONTROL_WRITE);
+  const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
   Atomics.store(ringControl, CONTROL_READ, write);
 }
 
@@ -167,20 +167,31 @@ class WorkerAudioContext {
   /**
    * Audio clock: every frame the worklet output (data or silence) / rate.
    * `read` only advances for real data, so using it would stop the clock on an
-   * underrun and could deadlock the pacer; this counter never stalls. It is a
-   * 32-bit counter in the ring, so the clock accumulates deltas instead of
-   * reading it directly — a wrap must not jump the frame deadline backwards.
+   * underrun and could deadlock the pacer; the consumed counter advances every
+   * quantum. It is 32-bit in the ring, so the clock accumulates deltas instead
+   * of reading it directly. A delta is clamped to what the wall clock could
+   * have produced, so a counter jump (a reset, a future re-init) cannot move
+   * the frame deadline by hours. The bound is not proof: after an equally long
+   * stall a reset is indistinguishable from real time.
    */
   private consumedBase = 0;
   private lastConsumedRaw = 0;
+  private lastConsumedAt = 0;
 
   get currentTime(): number {
     if (!ringControl) return 0;
+    const now = performance.now();
+    const elapsed = now - this.lastConsumedAt;
+    this.lastConsumedAt = now;
     const raw = Atomics.load(ringControl, CONTROL_CONSUMED) >>> 0;
     const delta = (raw - this.lastConsumedRaw) >>> 0;
     this.lastConsumedRaw = raw;
-    // A delta of half the range or more is a reset, not real time.
-    if (delta < 0x80000000) this.consumedBase += delta;
+    // Calls repeat within a tick, where `elapsed` is ~0 and `delta` is at most
+    // one render quantum (128 frames). A jump beyond the allowance is clamped
+    // rather than added in full, so the deadline cannot leap and the clock
+    // cannot fall permanently behind either.
+    const plausible = (elapsed / 1000) * sampleRate + 4096;
+    this.consumedBase += Math.min(delta, plausible);
     return this.consumedBase / sampleRate;
   }
 

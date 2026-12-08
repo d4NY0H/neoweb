@@ -6,10 +6,12 @@
  * Layout: [writeFrames, readFrames, underruns, consumedFrames] as Int32, then interleaved
  * Int16 L/R samples. Capacity is two seconds of audio.
  *
- * The frame cursors are 32-bit and wrap after ~12.4 hours at 48 kHz, so every
- * comparison and distance works on unsigned values (`>>> 0`). The queued
- * distance is always at most the two-second capacity, far below 2^31, which
- * keeps the wrap harmless.
+ * The frame cursors are 32-bit and wrap at 2^32 frames (~24.9 hours at 48 kHz);
+ * the old signed comparison broke at 2^31 (~12.4 hours). Every comparison and
+ * distance therefore works on unsigned values (`>>> 0`). The queued distance
+ * is always at most the two-second capacity, far below 2^31, which keeps the
+ * wrap harmless. This applies to the SAB ring only: the main-thread SDK sink
+ * uses plain JS numbers, which do not wrap at 32 bits.
  */
 
 const CONTROL_WORDS = 4;
@@ -59,9 +61,15 @@ class NeowebRingSink extends AudioWorkletProcessor {
     // underrun.
     if (startRead !== this.lastRead) this.hadData = false;
     const w = Atomics.load(this.control, 0) >>> 0;
-    let avail = (w - startRead) >>> 0;
-    if (avail > this.cap) avail = this.cap;
     let r = startRead;
+    let avail = (w - startRead) >>> 0;
+    if (avail > this.cap) {
+      // Unreachable while the producer caps the queue at the ring capacity.
+      // If it ever happens, drop the backlog and resync instead of replaying
+      // up to two seconds of stale audio.
+      r = w;
+      avail = 0;
+    }
     let starved = false;
     let consumed = 0;
     for (let i = 0; i < L.length; i++) {

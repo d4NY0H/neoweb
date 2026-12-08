@@ -1495,7 +1495,7 @@ export async function load(
       hostCancelRaf(rafId);
       rafId = 0;
       // The statechange listener drops the queued pre-pause frames.
-      void audioCtx.suspend();
+      void audioCtx.suspend().catch(() => {});
       void persistSavedata();
     },
     resume() {

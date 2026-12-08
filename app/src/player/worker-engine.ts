@@ -238,7 +238,12 @@ export class WorkerEngine implements GeolithEngine {
     if (!this.running || !this.paused) return;
     this.paused = false;
     this.worker.postMessage({ type: 'resume' });
-    void this.audio.context.resume().catch(() => {});
+    // Mirror resumeAudio(): the worker only sees state changes through
+    // `syncAudioState`, so nudge it in case the event is missed.
+    void this.audio.context
+      .resume()
+      .then(() => this.syncAudioState())
+      .catch(() => {});
   }
 
   reset(): void {
@@ -315,7 +320,7 @@ export class WorkerEngine implements GeolithEngine {
       mainSampleRate: this.audio.context.sampleRate,
       ringWrite: write,
       ringRead: read,
-      ringConsumed: Atomics.load(this.audio.ring.control, 3),
+      ringConsumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
       ringQueuedFrames: queued,
       ringQueuedMs: (queued / this.audio.context.sampleRate) * 1000,
       ringUnderruns: Atomics.load(this.audio.ring.control, 2),
@@ -340,7 +345,11 @@ export class WorkerEngine implements GeolithEngine {
         this.onError(new Error(message.message));
         return;
       case 'resume-audio':
-        void this.audio.context.resume().catch(() => {});
+        // The worker's start/resume can overtake a pause that already landed
+        // on this side; a paused game must not resume the context again.
+        if (!this.paused && !this.destroyed) {
+          void this.audio.context.resume().catch(() => {});
+        }
         return;
       case 'stats': {
         const resolve = this.statsWaiters.get(message.id);
@@ -384,7 +393,13 @@ export class WorkerEngine implements GeolithEngine {
     // interruption ends, hence the catch.
     const state = this.audio.context.state as string;
     if (state === 'suspended' || state === 'interrupted') {
-      void this.audio.context.resume().catch(() => {});
+      void this.audio.context
+        .resume()
+        // The worker only learns the new state from a statechange event. Nudge
+        // it explicitly, so a missed event cannot leave it discarding audio
+        // while the context is already running.
+        .then(() => this.syncAudioState())
+        .catch(() => {});
     }
   };
 
