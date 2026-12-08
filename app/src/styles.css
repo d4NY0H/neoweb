@@ -1227,6 +1227,12 @@ code {
   background: var(--bg);
 }
 
+/* Safari on iPad draws an unremovable exit "X" in the top-left corner of the
+   native fullscreen view; keep the FPS HUD clear of it. */
+#app:fullscreen .nw-fps {
+  left: 64px;
+}
+
 /* Fallback used when the Fullscreen API is unavailable/rejected (iOS Safari). */
 #app.pseudo-fullscreen {
   position: fixed;
