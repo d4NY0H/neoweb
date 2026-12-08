@@ -19,6 +19,7 @@ import {
   readAssetBytes,
 } from '../assets';
 import {
+  hasCoinSlot,
   isCdSystem,
   type GeolithEngine,
   type GeolithEngineEvent,
@@ -446,10 +447,15 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   }
 
   // ------------------------------------------------------------------ wiring
-  osd = mountOsd(osdContainer, input, {
-    menu: () => toggleMenu(),
-    fullscreen: () => toggleFullscreenForPlayer(),
-  });
+  osd = mountOsd(
+    osdContainer,
+    input,
+    {
+      menu: () => toggleMenu(),
+      fullscreen: () => toggleFullscreenForPlayer(),
+    },
+    { selectInsertsCoin: hasCoinSlot(state.system) },
+  );
   setOsdVisible(osdVisible, false);
   setShowFps(showFps, false);
   syncFullscreenUi(isFullscreen());

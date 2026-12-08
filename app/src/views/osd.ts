@@ -3,12 +3,19 @@
  *
  * Layout: one circular 8-way
  * d-pad under the left thumb, a Neo Geo CD diamond (D top, B right, A bottom,
- * C left) under the right thumb, Select/Start in the bottom corners and a
- * small utility cluster (fullscreen, menu). Closing the game lives in the
- * options menu, not beside the controls, so it cannot be hit by accident. The
- * controls live in reserved rails (landscape) or the bottom band (portrait);
- * in landscape the picture uses the full height, so the rails may overlap its
- * outer edges.
+ * C left) under the right thumb, Select in the bottom-left corner, Start in
+ * the bottom-right corner and a small utility cluster (fullscreen, menu).
+ * Closing the game lives in the options menu, not beside the controls, so it
+ * cannot be hit by accident. The controls live in reserved rails (landscape)
+ * or the bottom band (portrait); in landscape the picture uses the full height,
+ * so the rails may overlap its outer edges.
+ *
+ * Select does double duty on coin-operated hardware. Coin is a real system
+ * input (REG_STATUS_A), separate from the joystick's Select bit
+ * (REG_STATUS_B): MVS games and homebrew that poll the coin slot never see
+ * Select, and UniBIOS only turns Select into a credit while its game-select
+ * soft DIP allows it. So on `mvs`/`uni` the pill inserts a credit the way the
+ * arcade "Select/Coin" button does in RetroArch; on `aes` it sends Select.
  *
  * Input is committed synchronously in the pointer event through EngineInput
  * (setPadMask), so there is no rAF/state round-trip between touch and the
@@ -84,6 +91,14 @@ export interface OsdActions {
   fullscreen(): void;
 }
 
+export interface OsdOptions {
+  /**
+   * Coin-operated hardware (MVS, UniBIOS): Select inserts a credit. AES and
+   * CD systems have no coin slot, so Select stays the joystick's Select bit.
+   */
+  selectInsertsCoin: boolean;
+}
+
 export interface OsdHandle {
   /** Sync the fullscreen icon/label after a fullscreenchange. */
   setFullscreen(fullscreen: boolean): void;
@@ -96,6 +111,7 @@ export function mountOsd(
   container: HTMLElement,
   input: EngineInput,
   actions: OsdActions,
+  options: OsdOptions,
 ): OsdHandle {
   container.innerHTML = OSD_MARKUP;
 
@@ -119,6 +135,10 @@ export function mountOsd(
   const startButton = container.querySelector<HTMLButtonElement>(
     '[data-osd-action="start"]',
   )!;
+  if (options.selectInsertsCoin) {
+    selectButton.setAttribute('aria-label', 'Select and insert coin');
+    selectButton.title = 'Insert coin';
+  }
   if (
     !pad ||
     !faceCluster ||
@@ -275,7 +295,11 @@ export function mountOsd(
   }
 
   // ----------------------------------------------------- Select / Start pills
-  function bindHold(button: HTMLButtonElement, action: 'start' | 'select'): void {
+  function bindHold(
+    button: HTMLButtonElement,
+    onDown: () => void,
+    onUp: () => void,
+  ): void {
     let held = false;
     const press = (event: Event): void => {
       if (destroyed) return;
@@ -287,13 +311,13 @@ export function mountOsd(
       if (held) return;
       held = true;
       button.classList.add('is-pressed');
-      input.press(action);
+      onDown();
     };
     const release = (): void => {
       if (!held) return;
       held = false;
       button.classList.remove('is-pressed');
-      input.release(action);
+      onUp();
     };
     button.addEventListener('pointerdown', press);
     button.addEventListener('pointerup', release);
@@ -314,8 +338,22 @@ export function mountOsd(
     button.addEventListener('blur', release);
   }
 
-  bindHold(selectButton, 'select');
-  bindHold(startButton, 'start');
+  bindHold(
+    selectButton,
+    () =>
+      options.selectInsertsCoin
+        ? input.pressSystem('coin1')
+        : input.press('select'),
+    () =>
+      options.selectInsertsCoin
+        ? input.releaseSystem('coin1')
+        : input.release('select'),
+  );
+  bindHold(
+    startButton,
+    () => input.press('start'),
+    () => input.release('start'),
+  );
 
   // ------------------------------------------------------- utility buttons
   menuButton.addEventListener('click', () => actions.menu());

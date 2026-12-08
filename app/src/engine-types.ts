@@ -33,6 +33,11 @@ export function isCdSystem(system: GeolithSystem): boolean {
   return CD_SYSTEMS.includes(system);
 }
 
+/** Only MVS-family hardware has coin slots; AES and CD boot without credits. */
+export function hasCoinSlot(system: GeolithSystem): boolean {
+  return system === 'mvs' || system === 'uni';
+}
+
 /** Short labels for the system selector. CD variants are flagged experimental. */
 export const SYSTEM_LABELS: Readonly<Record<GeolithSystem, string>> = {
   uni: 'Universe BIOS (recommended)',

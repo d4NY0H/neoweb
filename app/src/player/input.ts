@@ -23,6 +23,20 @@ export type Action =
   | 'start'
   | 'select';
 
+/**
+ * System buttons are a separate mask from the joystick: on MVS hardware the
+ * coin slots are their own inputs, not a gamepad button. Geolith reads them
+ * from REG_STATUS_A, while the joystick's Select lives in REG_STATUS_B.
+ */
+export type SystemAction = 'coin1' | 'coin2' | 'service' | 'test';
+
+const SYSTEM_BIT: Record<SystemAction, number> = {
+  coin1: 0x01,
+  coin2: 0x02,
+  service: 0x04,
+  test: 0x08,
+};
+
 const ACTION_BIT: Record<Action, number> = {
   up: 0x001,
   down: 0x002,
@@ -39,6 +53,7 @@ const ACTION_BIT: Record<Action, number> = {
 export class EngineInput {
   private engine: GeolithEngine | null = null;
   private mask = 0;
+  private systemMask = 0;
 
   /**
    * Bind to a loaded engine. Throws when the engine artifact predates the
@@ -58,6 +73,7 @@ export class EngineInput {
     this.engine = engine;
     // Push any action that was already held before the engine finished booting.
     engine.setPadMask(0, this.mask);
+    engine.setSystemMask(this.systemMask);
   }
 
   detach(): void {
@@ -82,9 +98,11 @@ export class EngineInput {
   }
 
   releaseAll(): void {
-    if (this.mask === 0) return;
+    if (this.mask === 0 && this.systemMask === 0) return;
     this.mask = 0;
+    this.systemMask = 0;
     this.engine?.setPadMask(0, 0);
+    this.engine?.setSystemMask(0);
   }
 
   /** Current virtual P1 mask (debug/tests). */
@@ -92,8 +110,18 @@ export class EngineInput {
     return this.mask;
   }
 
-  /** System-button mask reserved for v1.1 (coin/service/test). */
-  setSystemMask(mask: number): void {
-    this.engine?.setSystemMask(mask);
+  /** Press/release a system button (coin slot, service, test). */
+  pressSystem(action: SystemAction): void {
+    const next = this.systemMask | SYSTEM_BIT[action];
+    if (next === this.systemMask) return;
+    this.systemMask = next;
+    this.engine?.setSystemMask(next);
+  }
+
+  releaseSystem(action: SystemAction): void {
+    const next = this.systemMask & ~SYSTEM_BIT[action];
+    if (next === this.systemMask) return;
+    this.systemMask = next;
+    this.engine?.setSystemMask(next);
   }
 }
