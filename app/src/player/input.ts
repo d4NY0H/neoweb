@@ -62,10 +62,11 @@ export class EngineInput {
   attach(engine: GeolithEngine): void {
     if (
       typeof engine.setPadMask !== 'function' ||
-      typeof engine.setSystemMask !== 'function'
+      typeof engine.setSystemMask !== 'function' ||
+      typeof engine.reset !== 'function'
     ) {
       throw new Error(
-        'The engine artifact does not expose setPadMask/setSystemMask. ' +
+        'The engine artifact does not expose setPadMask/setSystemMask/reset. ' +
           'Rebuild with “npm run engine:build” and sync with ' +
           '“npm run engine:sync-artifacts”.',
       );

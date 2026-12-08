@@ -964,7 +964,11 @@ code {
   border-color: rgba(224, 18, 26, 0.65);
   background: rgba(224, 18, 26, 0.18);
 }
-.nw-menu__action--danger { color: #ff9a9d; }
+.nw-menu__action--danger {
+  margin-top: 12px;
+  border-color: rgba(224, 18, 26, 0.45);
+  color: #ff9a9d;
+}
 
 .nw-menu__row {
   display: flex;

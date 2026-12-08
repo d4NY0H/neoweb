@@ -78,7 +78,9 @@ Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
 fullscreen, `` ` `` shows or hides the touch controls. With the touch controls
 hidden, a double-tap on the picture opens the menu. On MVS and Universe BIOS
 hardware the touch **Select** button sends Select and inserts a credit, like the
-arcade Select/Coin button; on AES and the CD systems it sends Select only.
+arcade Select/Coin button; on AES and the CD systems it sends Select only. The
+menu also resets the console (NVRAM, cartridge SRAM, memory card and CD saves are
+kept).
 
 ## Browsers
 

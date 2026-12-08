@@ -3,11 +3,11 @@
  *
  * There is no persistent chrome bar: the stage fills the viewport and all
  * session/display actions live in the on-screen controls (fullscreen, menu)
- * plus the options menu, which also holds Close game. On touch devices the
- * controls sit in reserved rails (landscape) or the bottom band (portrait); in
- * landscape the picture uses the full stage height, so the rails may overlap
- * its outer edges. The options menu is a transient dialog over the picture and
- * pauses the emulator while it is open.
+ * plus the options menu, which also holds Reset console and Close game. On
+ * touch devices the controls sit in reserved rails (landscape) or the bottom
+ * band (portrait); in landscape the picture uses the full stage height, so the
+ * rails may overlap its outer edges. The options menu is a transient dialog
+ * over the picture and pauses the emulator while it is open.
  *
  * Engine artifacts are served statically from `public/engine/` and loaded with
  * a dynamic `import()` (main thread) or a module worker.
@@ -122,8 +122,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             <button type="button" class="nw-menu__action nw-menu__action--primary" data-menu-action="resume">Resume</button>
             <div class="nw-menu__row">
               <button type="button" class="nw-menu__action" data-menu-action="fullscreen">Fullscreen</button>
-              <button type="button" class="nw-menu__action nw-menu__action--danger" data-menu-action="close">Close game</button>
+              <button type="button" class="nw-menu__action" data-menu-action="reset">Reset console</button>
             </div>
+            <button type="button" class="nw-menu__action nw-menu__action--danger" data-menu-action="close">Close game</button>
           </section>
 
           <p class="nw-menu__hint">Esc / M toggles this menu · F fullscreen</p>
@@ -290,6 +291,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   function toggleMenu(): void {
     if (menuOpen) closeMenu();
     else openMenu();
+  }
+
+  /**
+   * Console reset (the core's reset line). NVRAM, cartridge SRAM, the memory
+   * card and CD saves live outside the reset path and stay intact.
+   */
+  function resetGame(): void {
+    if (!engine || !booted || closing) return;
+    input.releaseAll();
+    engine.reset();
+    closeMenu();
   }
 
   // -------------------------------------------------------------- fullscreen
@@ -499,6 +511,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           break;
         case 'fullscreen':
           toggleFullscreenForPlayer();
+          break;
+        case 'reset':
+          resetGame();
           break;
         case 'close':
           void closePlayer();
