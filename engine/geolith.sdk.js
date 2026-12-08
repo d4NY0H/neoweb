@@ -1011,12 +1011,16 @@ export async function load(config) {
     // Browsers may refuse to start audio without a user gesture; retry on the
     // next interaction if the context comes up suspended. A paused game is the
     // exception: resuming there would replay the queued pre-pause tail, so only
-    // an explicit resume() may start the audio clock again.
+    // an explicit resume() may start the audio clock again. Safari reports
+    // system interruptions as a non-standard `interrupted` state, which also
+    // needs a resume attempt.
     const resumeAudio = () => {
         if (paused)
             return;
-        if (audioCtx.state === 'suspended')
-            void audioCtx.resume();
+        const state = audioCtx.state;
+        if (state === 'suspended' || state === 'interrupted') {
+            void audioCtx.resume().catch(() => { });
+        }
     };
     globalThis.addEventListener('pointerdown', resumeAudio);
     globalThis.addEventListener('keydown', resumeAudio);
@@ -1187,7 +1191,9 @@ export async function load(config) {
             if (!running || !paused)
                 return;
             paused = false;
-            void audioCtx.resume();
+            // A system interruption may still be active; ignore the rejection and
+            // let the next user-gesture retry or another resume finish the job.
+            void audioCtx.resume().catch(() => { });
             startLoop();
         },
         reset() {
