@@ -1291,14 +1291,6 @@ export async function load(
     if (changed) pushInputs();
   };
 
-  // Browsers may refuse to start audio without a user gesture; retry on the
-  // next interaction if the context comes up suspended.
-  const resumeAudio = (): void => {
-    if (audioCtx.state === 'suspended') void audioCtx.resume();
-  };
-  globalThis.addEventListener('pointerdown', resumeAudio);
-  globalThis.addEventListener('keydown', resumeAudio);
-
   // ------------------------------------------------------------ main loop
   // Audio-clock deadline pacer: `AudioContext.currentTime`
   // is the frame deadline, not a buffer-feedback loop. Prefill 2 frames
@@ -1317,6 +1309,32 @@ export async function load(
   let fpsCount = 0;
   let fpsWindowStart = 0;
   let persistTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Browsers may refuse to start audio without a user gesture; retry on the
+  // next interaction if the context comes up suspended. A paused game is the
+  // exception: resuming there would replay the queued pre-pause tail, so only
+  // an explicit resume() may start the audio clock again.
+  const resumeAudio = (): void => {
+    if (paused) return;
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+  };
+  globalThis.addEventListener('pointerdown', resumeAudio);
+  globalThis.addEventListener('keydown', resumeAudio);
+
+  // Any suspension — our own pause, an OS interruption, a route change —
+  // leaves the frames the sink already received. Drop them while the context
+  // is not running, so a later resume starts from silence. This covers
+  // resumptions the app does not trigger itself, which a pause-time flush
+  // alone would miss. (Worker mode has no element state to observe here; the
+  // ring is flushed there instead.)
+  const flushSinkOnSuspend = (): void => {
+    if (audioCtx.state === 'running') return;
+    sink.port.postMessage('flush');
+    enqueuedFrames = consumedFrames;
+  };
+  if (typeof audioCtx.addEventListener === 'function') {
+    audioCtx.addEventListener('statechange', flushSinkOnSuspend);
+  }
 
   let prefillFrames = PREFILL_MIN;
   let framesProduced = 0;
@@ -1471,6 +1489,7 @@ export async function load(
       paused = true;
       hostCancelRaf(rafId);
       rafId = 0;
+      // The statechange listener drops the queued pre-pause frames.
       void audioCtx.suspend();
       void persistSavedata();
     },
@@ -1584,6 +1603,9 @@ export async function load(
       globalThis.removeEventListener('keyup', onKeyUp);
       globalThis.removeEventListener('pointerdown', resumeAudio);
       globalThis.removeEventListener('keydown', resumeAudio);
+      if (typeof audioCtx.removeEventListener === 'function') {
+        audioCtx.removeEventListener('statechange', flushSinkOnSuspend);
+      }
       if ('removeEventListener' in canvas) {
         (canvas as HTMLCanvasElement).removeEventListener('mousemove', onMouseMove);
       }

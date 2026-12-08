@@ -46,8 +46,9 @@ class NeowebRingSink extends AudioWorkletProcessor {
     const L = out[0];
     const R = out[1] || out[0];
     let r = Atomics.load(this.control, 1);
-    // On resume the producer moves the read cursor forward (flush). Detect it
-    // here so the flushed gap is not misreported as an underrun.
+    // On an audio-state transition the producer moves the read cursor forward
+    // (flush). Detect it here so the flushed gap is not misreported as an
+    // underrun.
     if (r !== this.lastRead) this.hadData = false;
     const startRead = r;
     const w = Atomics.load(this.control, 0);

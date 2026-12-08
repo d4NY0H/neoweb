@@ -99,7 +99,7 @@ function post(message: unknown, transfer?: Transferable[]): void {
 /**
  * Producer side of the SAB ring. Drops the chunk if the consumer is behind.
  * `read`/`write` are the ring's frame cursor; only the worklet moves `read`,
- * except for the resume flush below.
+ * except for `flushRing()` below, which runs on any audio-state transition.
  */
 function writeRing(chunk: Int16Array): void {
   if (!ringControl || !ringData || audioState !== 'running') return;
@@ -327,9 +327,10 @@ scope.addEventListener('message', (event) => {
     case 'audio-state': {
       const prev = audioState;
       audioState = message.state;
-      // A suspended context stops the worklet, so the ring fills up with audio
-      // from before the pause. Drop it before more frames are produced.
-      if (audioState === 'running' && prev !== 'running') flushRing();
+      // A suspended context stops the consumer, so the ring keeps the frames
+      // that were queued before the pause. Drop them on the way out as well as
+      // on the way back, so nothing can replay the pre-pause tail.
+      if (audioState !== prev) flushRing();
       break;
     }
     case 'start':

@@ -514,15 +514,18 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   // Double-tap on the picture opens the menu, but only while the touch
   // controls are hidden: the visible OSD has its own menu button, and a
   // near-miss around a button must not open the menu. The two taps must land
-  // close together within a short window, so taps in different corners do not
-  // count.
+  // close together within a short window, and the first tap must have ended
+  // (pointerup), so taps in different corners and two fingers of one gesture
+  // do not count.
   const DOUBLE_TAP_MS = 350;
-  const DOUBLE_TAP_SLOP_PX = 32;
+  const DOUBLE_TAP_SLOP_PX = 48;
   let lastTapAt = 0;
   let lastTapX = 0;
   let lastTapY = 0;
+  let lastTapCompleted = false;
   const onPointerDown = (event: PointerEvent): void => {
     if (
+      !event.isPrimary ||
       event.pointerType !== 'touch' ||
       menuOpen ||
       !booted ||
@@ -532,23 +535,39 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     }
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('.nw-osd') || target?.closest('.nw-menu')) return;
-    const now = performance.now();
+    const now = event.timeStamp;
     const dx = event.clientX - lastTapX;
     const dy = event.clientY - lastTapY;
     if (
+      lastTapCompleted &&
       lastTapAt !== 0 &&
       now - lastTapAt <= DOUBLE_TAP_MS &&
       dx * dx + dy * dy <= DOUBLE_TAP_SLOP_PX * DOUBLE_TAP_SLOP_PX
     ) {
       lastTapAt = 0;
+      lastTapCompleted = false;
       openMenu();
       return;
     }
     lastTapAt = now;
     lastTapX = event.clientX;
     lastTapY = event.clientY;
+    lastTapCompleted = false;
+  };
+  const onPointerUp = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' || !event.isPrimary) return;
+    if (lastTapAt !== 0) lastTapCompleted = true;
+  };
+  const onPointerCancel = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' || !event.isPrimary) return;
+    lastTapAt = 0;
+    lastTapCompleted = false;
   };
   playerElement.addEventListener('pointerdown', onPointerDown, {
+    passive: true,
+  });
+  playerElement.addEventListener('pointerup', onPointerUp, { passive: true });
+  playerElement.addEventListener('pointercancel', onPointerCancel, {
     passive: true,
   });
 

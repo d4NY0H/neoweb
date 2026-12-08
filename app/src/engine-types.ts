@@ -33,7 +33,7 @@ export function isCdSystem(system: GeolithSystem): boolean {
   return CD_SYSTEMS.includes(system);
 }
 
-/** Only MVS-family hardware has coin slots; AES and CD boot without credits. */
+/** Only MVS-family hardware has coin slots; AES and the CD systems do not. */
 export function hasCoinSlot(system: GeolithSystem): boolean {
   return system === 'mvs' || system === 'uni';
 }

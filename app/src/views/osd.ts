@@ -14,8 +14,11 @@
  * input (REG_STATUS_A), separate from the joystick's Select bit
  * (REG_STATUS_B): MVS games and homebrew that poll the coin slot never see
  * Select, and UniBIOS only turns Select into a credit while its game-select
- * soft DIP allows it. So on `mvs`/`uni` the pill inserts a credit the way the
- * arcade "Select/Coin" button does in RetroArch; on `aes` it sends Select.
+ * soft DIP allows it. So on `mvs`/`uni` the pill sends Select *and* coin 1,
+ * like the arcade "Select/Coin" button; on AES and the CD systems it sends
+ * Select only. The pair is deliberate: UniBIOS still counts one credit, and
+ * the pad bit keeps Select usable for Start+Select and after the BIOS is
+ * switched to AES mode at boot (A+B+C) or in its menus.
  *
  * Input is committed synchronously in the pointer event through EngineInput
  * (setPadMask), so there is no rAF/state round-trip between touch and the
@@ -137,7 +140,7 @@ export function mountOsd(
   )!;
   if (options.selectInsertsCoin) {
     selectButton.setAttribute('aria-label', 'Select and insert coin');
-    selectButton.title = 'Insert coin';
+    selectButton.title = 'Select and insert coin';
   }
   if (
     !pad ||
@@ -340,14 +343,20 @@ export function mountOsd(
 
   bindHold(
     selectButton,
-    () =>
-      options.selectInsertsCoin
-        ? input.pressSystem('coin1')
-        : input.press('select'),
-    () =>
-      options.selectInsertsCoin
-        ? input.releaseSystem('coin1')
-        : input.release('select'),
+    () => {
+      // The pad Select bit is what the BIOS/game sees as SELECT (UniBIOS opens
+      // its in-game menu on Start+Select and maps Select to a credit in console
+      // mode). The coin bit is what arcade games and homebrew poll for a
+      // credit. Coin hardware gets both: verified on UniBIOS 4.0, where the
+      // pair still adds exactly one credit, and the pad bit keeps Select
+      // working after the BIOS switches itself to AES mode.
+      input.press('select');
+      if (options.selectInsertsCoin) input.pressSystem('coin1');
+    },
+    () => {
+      input.release('select');
+      if (options.selectInsertsCoin) input.releaseSystem('coin1');
+    },
   );
   bindHold(
     startButton,

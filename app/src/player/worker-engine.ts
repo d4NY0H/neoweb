@@ -229,14 +229,16 @@ export class WorkerEngine implements GeolithEngine {
     if (!this.running || this.paused) return;
     this.paused = true;
     this.worker.postMessage({ type: 'pause' });
-    void this.audio.context.suspend();
+    // destroy() may close the context before suspend() settles; a rejection
+    // there is expected and must not surface as an unhandled rejection.
+    void this.audio.context.suspend().catch(() => {});
   }
 
   resume(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
     this.worker.postMessage({ type: 'resume' });
-    void this.audio.context.resume();
+    void this.audio.context.resume().catch(() => {});
   }
 
   reset(): void {
@@ -373,6 +375,10 @@ export class WorkerEngine implements GeolithEngine {
   };
 
   private resumeAudio = (): void => {
+    // A paused game must stay silent. Resuming on a stray tap in the options
+    // menu would replay the ring's pre-pause tail for a split second; only an
+    // explicit resume() may restart the clock.
+    if (this.paused) return;
     if (this.audio.context.state === 'suspended') {
       void this.audio.context.resume();
     }

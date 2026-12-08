@@ -77,8 +77,8 @@ Touch controls appear on phones and tablets. Gamepads work out of the box.
 Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
 fullscreen, `` ` `` shows or hides the touch controls. With the touch controls
 hidden, a double-tap on the picture opens the menu. On MVS and Universe BIOS
-hardware the touch **Select** button inserts a credit, like the arcade
-Select/Coin button; on AES it sends Select.
+hardware the touch **Select** button sends Select and inserts a credit, like the
+arcade Select/Coin button; on AES and the CD systems it sends Select only.
 
 ## Browsers
 
