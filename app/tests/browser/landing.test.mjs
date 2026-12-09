@@ -1,0 +1,292 @@
+/**
+ * Landing validation matrix against the real DOM.
+ *
+ * Synthetic files are enough: the landing view validates headers and zip
+ * member names before the player, so no real ROM or BIOS is needed here. The
+ * expected strings come from the pure landing-status model, the same source
+ * the unit tests use.
+ */
+
+import assert from 'node:assert/strict';
+import { after, afterEach, before, beforeEach, test } from 'node:test';
+import {
+  BIOS_DETAILS_POINTER,
+  BIOS_INSPECT_UNAVAILABLE_TEXT,
+  DISC_SYSTEM_NOTE,
+  NO_FILE_SELECTED_TEXT,
+  REQUIRED_BIOS_TEXT,
+  REQUIRED_ROM_TEXT,
+} from '../../src/views/landing-status.ts';
+import {
+  baseUrl,
+  cueFiles,
+  dropFiles,
+  launchChromium,
+  makeCartridgeBiosZip,
+  makeNeoCartridge,
+  makeUnknownBiosZip,
+  makeZip,
+  newPage,
+  payload,
+  statusText,
+  statusTone,
+  waitForPlayerRunning,
+  waitForStatus,
+} from './helpers.mjs';
+
+let browser;
+let context;
+let page;
+
+before(async () => {
+  browser = await launchChromium();
+});
+
+after(async () => {
+  await browser?.close();
+});
+
+beforeEach(async () => {
+  ({ context, page } = await newPage(browser));
+  await page.goto(`${baseUrl}/`);
+  await page.locator('[data-action="start-windowed"]').waitFor();
+});
+
+afterEach(async () => {
+  await context?.close();
+  context = undefined;
+});
+
+async function chooseRom(files) {
+  await page.setInputFiles('[data-input="rom"]', files);
+}
+
+async function chooseBios(files) {
+  await page.setInputFiles('[data-input="bios"]', files);
+}
+
+async function startWindowed() {
+  await page.locator('[data-action="start-windowed"]').click();
+}
+
+async function activeElementMatches(selector) {
+  return page.evaluate((selector) => {
+    const active = document.activeElement;
+    return !!active && active.matches(selector);
+  }, selector);
+}
+
+test('Start with no files marks the ROM row and asks for both files', async () => {
+  await startWindowed();
+
+  await waitForStatus(page, 'rom', { tone: 'error', text: REQUIRED_ROM_TEXT });
+  await waitForStatus(page, 'bios', { tone: 'error', text: REQUIRED_BIOS_TEXT });
+
+  assert.equal(
+    await page.locator('[data-file-row="rom"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    null,
+  );
+  assert.equal(await activeElementMatches('[data-pick="rom"]'), true);
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a cartridge without a BIOS still needs the BIOS, and only that row', async () => {
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+
+  assert.equal(await statusText(page, 'bios'), NO_FILE_SELECTED_TEXT);
+  await startWindowed();
+
+  await waitForStatus(page, 'bios', { tone: 'error', text: REQUIRED_BIOS_TEXT });
+  assert.equal(await statusTone(page, 'rom'), 'ok');
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(
+    await page.locator('[data-file-row="rom"]').getAttribute('data-invalid'),
+    null,
+  );
+  assert.equal(await activeElementMatches('[data-pick="bios"]'), true);
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('an unsupported ROM archive is reported on the ROM row', async () => {
+  await chooseRom([
+    payload('game.zip', makeZip([['game.neo', Buffer.alloc(16)]])),
+  ]);
+  await waitForStatus(page, 'rom', { tone: 'error', text: 'zip archive' });
+
+  assert.match(await statusText(page, 'rom'), /not supported for games/);
+  await startWindowed();
+  assert.equal(
+    await page.locator('[data-file-row="rom"]').getAttribute('data-invalid'),
+    'true',
+  );
+});
+
+test('a BIOS file that is not a zip is rejected on the BIOS row', async () => {
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await chooseBios([payload('bad.zip', Buffer.from('not a zip archive'))]);
+  await waitForStatus(page, 'bios', { tone: 'error', text: 'is not a .zip' });
+
+  await startWindowed();
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a CD disc image switches to a CD system and blocks on the missing BIOS', async () => {
+  await chooseRom(cueFiles());
+  await waitForStatus(page, 'rom', { tone: 'ok', text: '(CD disc image)' });
+
+  await page.waitForFunction(() => {
+    const value = document.querySelector('#system-select')?.value ?? '';
+    return ['cdf', 'cdt', 'cdz', 'cdu'].includes(value);
+  });
+  assert.equal(await page.locator('#disc-note').textContent(), '');
+
+  await startWindowed();
+  await waitForStatus(page, 'bios', { tone: 'error', text: REQUIRED_BIOS_TEXT });
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a disc image on a manually chosen cartridge system marks the system field', async () => {
+  await chooseRom(cueFiles());
+  await waitForStatus(page, 'rom', { tone: 'ok', text: '(CD disc image)' });
+  await page.waitForFunction(() => {
+    const value = document.querySelector('#system-select')?.value ?? '';
+    return ['cdf', 'cdt', 'cdz', 'cdu'].includes(value);
+  });
+
+  await page.selectOption('#system-select', 'aes');
+  await page.waitForFunction(
+    (note) => document.querySelector('#disc-note')?.textContent === note,
+    DISC_SYSTEM_NOTE,
+  );
+  await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+
+  await startWindowed();
+  assert.equal(
+    await page.locator('#system-select').getAttribute('aria-invalid'),
+    'true',
+  );
+  assert.equal(await statusTone(page, 'rom'), 'ok');
+  assert.equal(await activeElementMatches('#system-select'), true);
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a complete synthetic cartridge set passes the landing validation', async () => {
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+
+  await startWindowed();
+  await waitForPlayerRunning(page);
+  assert.equal(new URL(page.url()).hash, '#/play');
+  assert.equal(await page.locator('[data-invalid]').count(), 0);
+});
+
+test('a duplicate same-role BIOS zip is noted and the drop summary counts files', async () => {
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neogeo.zip', buffer: makeCartridgeBiosZip() },
+    { name: 'aes-copy.zip', buffer: makeCartridgeBiosZip() },
+  ]);
+
+  await page.waitForFunction(
+    (needle) =>
+      document.querySelector('[data-status="bios"]')?.textContent.includes(needle),
+    'already selected',
+  );
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 1 of 2 files',
+  );
+
+  assert.match(await statusText(page, 'bios'), /aes-copy\.zip/);
+  assert.match(await statusText(page, 'bios'), /same BIOS role/);
+  assert.equal(await statusTone(page, 'bios'), 'pending');
+  assert.equal(
+    await page.locator('[data-bios-details]').getAttribute('hidden'),
+    '',
+  );
+});
+
+test('a CD BIOS error clears when the system switches back to a cartridge', async () => {
+  // A CD disc image selects a CD system; the cartridge BIOS zip is then
+  // checked with the CD rules and fails the neocd.bin requirement.
+  await chooseRom(cueFiles());
+  await waitForStatus(page, 'rom', { tone: 'ok', text: '(CD disc image)' });
+  await page.waitForFunction(() => {
+    const value = document.querySelector('#system-select')?.value ?? '';
+    return ['cdf', 'cdt', 'cdz', 'cdu'].includes(value);
+  });
+
+  await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
+  await waitForStatus(page, 'bios', { tone: 'error', text: BIOS_DETAILS_POINTER });
+  assert.match(
+    (await page.locator('[data-bios-details-body]').textContent()) ?? '',
+    /BIOS member\(s\)/,
+  );
+  assert.equal(
+    await page.locator('[data-bios-details]').getAttribute('hidden'),
+    null,
+  );
+
+  await page.selectOption('#system-select', 'aes');
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+  assert.doesNotMatch(await statusText(page, 'bios'), /BIOS member\(s\)/);
+  assert.equal(
+    await page.locator('[data-bios-details]').getAttribute('hidden'),
+    '',
+  );
+});
+
+test('an unavailable BIOS inspector turns the BIOS row red instead of green', async () => {
+  await page.route('**/engine/geolith.disc.js', (route) => route.abort());
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
+  await waitForStatus(page, 'bios', {
+    tone: 'error',
+    text: BIOS_INSPECT_UNAVAILABLE_TEXT,
+  });
+
+  await startWindowed();
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('an unknown BIOS zip is red on a cartridge system', async () => {
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await chooseBios([payload('unknown.zip', makeUnknownBiosZip())]);
+  await waitForStatus(page, 'bios', {
+    tone: 'error',
+    text: 'contains no cartridge BIOS ROMs',
+  });
+
+  await startWindowed();
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+  assert.equal(new URL(page.url()).hash, '');
+});
