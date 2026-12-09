@@ -17,6 +17,7 @@ import {
   inspectAsset,
   loadDiscModule,
   readZipMemberNames,
+  resetDiscModuleLoad,
   type AssetKind,
   type AssetSlot,
 } from '../assets';
@@ -51,6 +52,17 @@ import {
   type StatusModel,
   type StatusTone,
 } from './landing-status';
+import {
+  START_GUARD_EXPIRED,
+  START_GUARD_HEADER_MS,
+  START_GUARD_TIMEOUT_TEXT,
+  START_GUARD_VALIDATE_MS,
+  START_GUARD_VFS_MS,
+  START_GUARD_ZIP_MS,
+  awaitDeadline,
+  startDeadline,
+  type StartDeadline,
+} from './start-guard';
 
 const SLOT_LABELS: Readonly<Record<AssetSlot, string>> = {
   rom: 'ROM',
@@ -283,6 +295,19 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     rom: 0,
     bios: 0,
   };
+  /** Invalidates a running auto-detect when a pick or system change wins. */
+  let detectToken = 0;
+  /** Invalidates a running cartridge-BIOS check when a pick wins. */
+  let biosSystemToken = 0;
+  /** Identifies the newest validation tail; an older expiry must not write. */
+  let validationToken = 0;
+  /** Live watchdog timers, cancelled when the view is disposed. */
+  const liveDeadlines = new Set<StartDeadline>();
+  /** Selection-phase watchdogs, superseded by a newer pick on the same row. */
+  let romSelectionGuard: StartDeadline | null = null;
+  let biosSelectionGuard: StartDeadline | null = null;
+  /** The newest validation tail, so a newer pick frees its busy slot at once. */
+  let activeTail: { guard: StartDeadline; release: () => void } | null = null;
 
   /** True once Start was pressed; required text and marks stay live after it. */
   let startAttempt = false;
@@ -349,6 +374,19 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   /** One status line for the BIOS row, which can hold a main and an aux zip. */
   function renderBiosStatus(): void {
+    // An expired attempt may involve a pick that was never applied (a hung
+    // route/inspection), so the row must not name the previous selection or
+    // imply which slot failed. The message is file-neutral; the slot errors
+    // still drive firstBlocker.
+    if (
+      slotErrors.bios === START_GUARD_TIMEOUT_TEXT ||
+      slotErrors.bios2 === START_GUARD_TIMEOUT_TEXT
+    ) {
+      setStatus('bios', 'error', START_GUARD_TIMEOUT_TEXT);
+      renderBiosDetails([]);
+      updateMarks();
+      return;
+    }
     const summarize = (file: File | null): BiosFileSummary | null =>
       file ? { name: file.name, sizeText: formatBytes(file.size) } : null;
     const status = biosStatus({
@@ -398,17 +436,134 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     }
   }
 
+  /** Track a watchdog so disposal can cancel every timer still ticking. */
+  function trackDeadline(ms: number, onExpire: () => void): StartDeadline {
+    let guard: StartDeadline;
+    guard = startDeadline(ms, () => {
+      liveDeadlines.delete(guard);
+      if (!disposed) onExpire();
+    });
+    liveDeadlines.add(guard);
+    return guard;
+  }
+
+  /** Success/error path: stop a watchdog and stop tracking it. */
+  function settleDeadline(guard: StartDeadline): void {
+    liveDeadlines.delete(guard);
+    guard.settle();
+  }
+
+  /** Dispose or a superseding pick: stop the timer without an expiry. */
+  function cancelDeadline(guard: StartDeadline): void {
+    liveDeadlines.delete(guard);
+    guard.cancel();
+  }
+
+  /** True when an attempt must not continue or write back. */
+  function stopped(guard: StartDeadline): boolean {
+    return guard.expired || guard.cancelled;
+  }
+
+  /**
+   * A new pick or tail supersedes the running tail: free its busy slot now
+   * instead of waiting for its deadline. Cancellation resolves the deadline, so
+   * `awaitDeadline` abandons the current step immediately; a hung promise
+   * itself cannot be interrupted, but its late result is token-checked and
+   * ignored.
+   */
+  function releaseActiveTail(): void {
+    const tail = activeTail;
+    if (!tail) return;
+    activeTail = null;
+    cancelDeadline(tail.guard);
+    tail.release();
+  }
+
+  /**
+   * Put the blocking watchdog error on the BIOS row. The error is registered
+   * with both owners (CD and cartridge check) so a later successful check can
+   * clear it; until then Start stays blocked.
+   */
+  function markBiosTimeout(): void {
+    const slot: 'bios' | 'bios2' = state.files.bios ? 'bios' : 'bios2';
+    const file = state.files[slot];
+    slotErrors[slot] = START_GUARD_TIMEOUT_TEXT;
+    inlineErrors.add(slot);
+    if (file) {
+      if (slot === 'bios') {
+        cdBiosError.bios = { text: START_GUARD_TIMEOUT_TEXT, file };
+        cartBiosError = { text: START_GUARD_TIMEOUT_TEXT, file };
+      } else {
+        cdBiosError.bios2 = { text: START_GUARD_TIMEOUT_TEXT, file };
+      }
+    }
+    // A hung module import is retried by the next pick instead of being cached.
+    resetDiscModuleLoad();
+    renderBiosStatus();
+  }
+
+  /**
+   * The post-pick tail expired: invalidate every late result of the abandoned
+   * attempt, then put a blocking error on the row. Start stays blocked until a
+   * fresh pick succeeds; a timeout is never a silent skip.
+   */
+  function expireValidation(): void {
+    cdBiosToken++;
+    biosSystemToken++;
+    detectToken++;
+    markBiosTimeout();
+  }
+
+  /** Await one tail step; false when it expired or the attempt was stopped. */
+  async function stepFinished(
+    guard: StartDeadline,
+    work: Promise<unknown>,
+  ): Promise<boolean> {
+    if (stopped(guard)) return false;
+    return (await awaitDeadline(guard, work)) !== START_GUARD_EXPIRED;
+  }
+
+  /**
+   * Run the post-pick checks in order, stopping at the deadline. Each step is
+   * checked before it starts and abandoned when it expires, so a late settle of
+   * a hung step cannot start the next one.
+   */
+  async function runValidationSteps(
+    guard: StartDeadline,
+    steps: ReadonlyArray<() => Promise<void>>,
+  ): Promise<void> {
+    for (const step of steps) {
+      if (stopped(guard)) return;
+      if (!(await stepFinished(guard, step()))) return;
+    }
+    if (!stopped(guard)) renderBiosStatus();
+  }
+
   /**
    * ROM row: one .neo, or a .cue with all its tracks. True when usable, false
    * when the pick was empty or unusable, null when a newer pick superseded it.
    */
   async function selectRomFiles(selection: File[]): Promise<boolean | null> {
+    // A new pick supersedes a tail that is still running from an earlier one.
+    releaseActiveTail();
     const cue = selection.find((f) => extensionOf(f.name) === '.cue');
     const file = cue ?? selection[0] ?? null;
     const disc = cue || selection.length > 1 ? selection : [];
     state.files.rom = file;
     state.files.disc = disc;
+
+    // A new pick supersedes a read that is still running on this row.
+    if (romSelectionGuard) {
+      cancelDeadline(romSelectionGuard);
+      romSelectionGuard = null;
+    }
     const token = ++inspectionTokens.rom;
+    // Any tail from an earlier pick is stale from this moment on.
+    cdBiosToken++;
+    biosSystemToken++;
+    detectToken++;
+    // The watchdog error belongs to the abandoned attempt; a fresh pick retries.
+    if (slotErrors.rom === START_GUARD_TIMEOUT_TEXT) slotErrors.rom = null;
 
     if (!file) {
       slotErrors.rom = null;
@@ -421,6 +576,31 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
     pending.add('rom');
     setRomStatus(romCheckingStatus(file.name));
+    // An expired attempt is invalidated, not skipped: the row keeps a blocking
+    // error so Start cannot run past the unfinished check.
+    const guard = trackDeadline(
+      disc.length ? START_GUARD_VFS_MS : START_GUARD_HEADER_MS,
+      () => {
+        if (token !== inspectionTokens.rom) return;
+        inspectionTokens.rom++;
+        pending.delete('rom');
+        slotErrors.rom = START_GUARD_TIMEOUT_TEXT;
+        slotKinds.rom = null;
+        if (disc.length) resetDiscModuleLoad();
+        setRomStatus(
+          romStatus({
+            fileName: file.name,
+            sizeText: formatBytes(file.size),
+            trackCount: null,
+            discKind: false,
+            error: START_GUARD_TIMEOUT_TEXT,
+            startAttempt,
+          }),
+        );
+        updateSystemUi();
+      },
+    );
+    romSelectionGuard = guard;
     let usable = false;
 
     try {
@@ -429,13 +609,15 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       let sizeText: string;
       let trackCount: number | null = null;
       if (disc.length) {
-        const vfs = await buildVfsFromFiles(disc);
+        const vfs = await awaitDeadline(guard, buildVfsFromFiles(disc));
+        if (vfs === START_GUARD_EXPIRED) return null;
         const size = disc.reduce((sum, f) => sum + f.size, 0);
         kind = 'cd-disc-files';
         sizeText = formatBytes(size);
         trackCount = vfs.files.size - 1;
       } else {
-        const inspection = await inspectAsset('rom', file);
+        const inspection = await awaitDeadline(guard, inspectAsset('rom', file));
+        if (inspection === START_GUARD_EXPIRED) return null;
         kind = inspection.kind;
         error = inspection.error;
         // A lone .cue never reaches this branch; the others are one file.
@@ -472,6 +654,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         }),
       );
     } finally {
+      settleDeadline(guard);
+      if (romSelectionGuard === guard) romSelectionGuard = null;
       if (token === inspectionTokens.rom) pending.delete('rom');
     }
 
@@ -488,16 +672,41 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   async function selectBiosFiles(
     selection: File[],
   ): Promise<BiosPickResult | null> {
+    // A new pick supersedes a tail that is still running from an earlier one.
+    releaseActiveTail();
+    // A new pick supersedes a read that is still running on this row.
+    if (biosSelectionGuard) {
+      cancelDeadline(biosSelectionGuard);
+      biosSelectionGuard = null;
+    }
     const token = ++inspectionTokens.bios;
     cdBiosToken++;
+    // Any tail from an earlier pick is stale from this moment on.
+    biosSystemToken++;
+    detectToken++;
+    // The watchdog error belongs to the abandoned attempt; a fresh pick retries.
+    if (slotErrors.bios === START_GUARD_TIMEOUT_TEXT) slotErrors.bios = null;
+    if (slotErrors.bios2 === START_GUARD_TIMEOUT_TEXT) slotErrors.bios2 = null;
     pending.add('bios');
     setStatus('bios', 'pending', 'Checking BIOS…');
+
+    // An expired routing/inspection attempt is invalidated, not skipped: the
+    // row keeps a blocking error until a fresh pick succeeds.
+    const guard = trackDeadline(START_GUARD_ZIP_MS, () => {
+      if (token !== inspectionTokens.bios) return;
+      inspectionTokens.bios++;
+      cdBiosToken++;
+      pending.delete('bios');
+      markBiosTimeout();
+    });
+    biosSelectionGuard = guard;
 
     try {
       const current = [state.files.bios, state.files.bios2].filter(
         (file): file is File => !!file,
       );
-      const pair = await routeBiosFiles(selection, current);
+      const pair = await awaitDeadline(guard, routeBiosFiles(selection, current));
+      if (pair === START_GUARD_EXPIRED) return null;
       if (disposed || token !== inspectionTokens.bios) return null;
 
       const strayNote = pair.stray
@@ -537,7 +746,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       ): Promise<void> => {
         if (!file) return;
         try {
-          const inspection = await inspectAsset(slot, file);
+          const inspection = await awaitDeadline(guard, inspectAsset(slot, file));
+          if (inspection === START_GUARD_EXPIRED) return;
           if (disposed || token !== inspectionTokens.bios) return;
           slotErrors[slot] = inspection.error;
           slotKinds[slot] = inspection.kind;
@@ -549,12 +759,19 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         }
       };
       await check('bios', nextMain);
+      if (guard.expired || disposed || token !== inspectionTokens.bios) {
+        return null;
+      }
       await check('bios2', nextAux);
 
-      if (disposed || token !== inspectionTokens.bios) return null;
+      if (guard.expired || disposed || token !== inspectionTokens.bios) {
+        return null;
+      }
       renderBiosStatus();
       return { applied: true, ignored: pair.ignored.length };
     } finally {
+      settleDeadline(guard);
+      if (biosSelectionGuard === guard) biosSelectionGuard = null;
       if (token === inspectionTokens.bios) pending.delete('bios');
     }
   }
@@ -570,10 +787,12 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
    */
   async function autoDetectSystem(): Promise<void> {
     if (!systemAuto) return;
+    const token = ++detectToken;
     const detected = await detectSystemForFiles(
       { ...state.files },
       state.system,
     );
+    if (disposed || token !== detectToken) return;
     if (!detected || detected === state.system) return;
     state.system = detected;
     systemSelect.value = detected;
@@ -613,7 +832,12 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       renderBiosStatus();
       return;
     }
+    // Nothing to check: do not load the helper (a hung import would then be
+    // reported against a row that has no file to fix).
+    if (!state.files.bios && !state.files.bios2) return;
     const module = await loadDiscModule();
+    // A stale attempt (expired or superseded) must not start any more reads.
+    if (disposed || token !== cdBiosToken) return;
     if (!module) {
       if (disposed || token !== cdBiosToken || system !== state.system) return;
       const file = state.files.bios;
@@ -694,6 +918,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     };
 
     await check('bios', 'main');
+    if (disposed || token !== cdBiosToken || system !== state.system) return;
     if (system === 'cdf' || system === 'cdt') await check('bios2', 'aux');
     if (disposed || token !== cdBiosToken || system !== state.system) return;
     renderBiosStatus();
@@ -729,9 +954,15 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       clearCartBiosError();
       return;
     }
+    const token = ++biosSystemToken;
     const names = await readZipMemberNames(file);
     if (names === null) {
-      if (disposed || state.files.bios !== file || isCdSystem(state.system)) {
+      if (
+        disposed ||
+        token !== biosSystemToken ||
+        state.files.bios !== file ||
+        isCdSystem(state.system)
+      ) {
         return;
       }
       // A genuine inspection error wins; otherwise the row must not go green.
@@ -742,7 +973,14 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       }
       return;
     }
-    if (disposed || state.files.bios !== file || isCdSystem(state.system)) return;
+    if (
+      disposed ||
+      token !== biosSystemToken ||
+      state.files.bios !== file ||
+      isCdSystem(state.system)
+    ) {
+      return;
+    }
     const problem = biosSystemProblem(
       file.name,
       classifyBiosMembers(names),
@@ -759,15 +997,52 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   /**
    * Run the post-selection tail (auto-detect, CD BIOS check, status render)
-   * while keeping Start blocked. A counter, not a boolean, so overlapping and
-   * stale pipelines each release only their own slot.
+   * under a watchdog while keeping Start blocked. A counter, not a boolean, so
+   * overlapping and stale pipelines each release only their own slot.
+   *
+   * On expiry the attempt's tokens are bumped, its busy slot is released and
+   * the row gets a blocking error (`expireValidation`). The abandoned steps are
+   * observed but never write back.
    */
-  async function withValidation<T>(run: () => Promise<T>): Promise<T> {
+  async function withValidation(
+    run: (guard: StartDeadline) => Promise<void>,
+  ): Promise<boolean> {
+    // A newer tail supersedes the older one: free its busy slot immediately so
+    // a successful new pick is not held back by the old deadline.
+    releaseActiveTail();
     validating++;
-    try {
-      return await run();
-    } finally {
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
       validating--;
+    };
+    const attempt = ++validationToken;
+    // A newer tail supersedes older checks; bump their tokens up front so a
+    // late read from a previous pick cannot write back.
+    cdBiosToken++;
+    biosSystemToken++;
+    detectToken++;
+    const guard = trackDeadline(START_GUARD_VALIDATE_MS, () => {
+      // Always free this attempt's busy slot, even when superseded.
+      release();
+      if (attempt !== validationToken) return;
+      expireValidation();
+    });
+    activeTail = { guard, release };
+    try {
+      await run(guard);
+      return !stopped(guard);
+    } catch (error) {
+      // A late read error on an expired or superseded attempt is already
+      // explained (or irrelevant); it must not replace the row message or
+      // escape unhandled.
+      if (stopped(guard)) return false;
+      throw error;
+    } finally {
+      if (activeTail?.guard === guard) activeTail = null;
+      settleDeadline(guard);
+      release();
     }
   }
 
@@ -814,12 +1089,13 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     void selectRomFiles(picked).then(async (applied) => {
       if (applied === null) return;
       biosNote = null;
-      await withValidation(async () => {
-        await autoDetectSystem();
-        await checkCdBios();
-        await checkBiosForSystem();
-        renderBiosStatus();
-      });
+      await withValidation((guard) =>
+        runValidationSteps(guard, [
+          autoDetectSystem,
+          checkCdBios,
+          checkBiosForSystem,
+        ]),
+      );
     });
   });
   inputs.bios.addEventListener('change', () => {
@@ -827,12 +1103,13 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     inputs.bios.value = '';
     void selectBiosFiles(picked).then(async (result) => {
       if (result === null) return;
-      await withValidation(async () => {
-        await autoDetectSystem();
-        await checkCdBios();
-        await checkBiosForSystem();
-        renderBiosStatus();
-      });
+      await withValidation((guard) =>
+        runValidationSteps(guard, [
+          autoDetectSystem,
+          checkCdBios,
+          checkBiosForSystem,
+        ]),
+      );
     });
   });
   for (const slot of ROW_SLOTS) {
@@ -855,12 +1132,16 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       applied = result.applied;
       ignored = result.ignored;
     }
-    await withValidation(async () => {
-      await autoDetectSystem();
-      await checkCdBios();
-      await checkBiosForSystem();
-      renderBiosStatus();
-    });
+    const completed = await withValidation((guard) =>
+      runValidationSteps(guard, [
+        autoDetectSystem,
+        checkCdBios,
+        checkBiosForSystem,
+      ]),
+    );
+    // A tail that expired did not finish the check: do not claim the file was
+    // added while the row asks the user to pick it again.
+    if (!completed) return;
     dropSummary.textContent = dropSummaryText(applied, ignored, files);
   }
 
@@ -893,11 +1174,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     );
     void selectBiosFiles(current).then(async (result) => {
       if (result === null) return;
-      await withValidation(async () => {
-        await checkCdBios();
-        await checkBiosForSystem();
-        renderBiosStatus();
-      });
+      await withValidation((guard) =>
+        runValidationSteps(guard, [checkCdBios, checkBiosForSystem]),
+      );
     });
   });
 
@@ -918,14 +1197,15 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     state.files.disc = [];
     const { bios, bios2 } = state.files;
     if (bios || bios2) {
-      await selectBiosFiles([bios, bios2].filter((file): file is File => !!file));
+      const restored = await selectBiosFiles(
+        [bios, bios2].filter((file): file is File => !!file),
+      );
+      if (restored === null) return;
     }
     if (!disposed) {
-      await withValidation(async () => {
-        await checkCdBios();
-        await checkBiosForSystem();
-        renderBiosStatus();
-      });
+      await withValidation((guard) =>
+        runValidationSteps(guard, [checkCdBios, checkBiosForSystem]),
+      );
     }
   }
 
@@ -933,5 +1213,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   return () => {
     disposed = true;
+    // No timer may fire against a torn-down view.
+    for (const guard of liveDeadlines) guard.cancel();
+    liveDeadlines.clear();
+    romSelectionGuard = null;
+    biosSelectionGuard = null;
+    activeTail = null;
   };
 }

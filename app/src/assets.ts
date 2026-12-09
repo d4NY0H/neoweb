@@ -205,10 +205,12 @@ type DiscModule = {
 };
 
 let discModulePromise: Promise<DiscModule | null> | undefined;
+let discModuleGeneration = 0;
 
 /** Lazily load the engine's pure-JS zip/disc helpers (no wasm involved). */
 export function loadDiscModule(): Promise<DiscModule | null> {
   if (!discModulePromise) {
+    const generation = ++discModuleGeneration;
     discModulePromise = (async () => {
       try {
         const url = new URL(
@@ -218,13 +220,24 @@ export function loadDiscModule(): Promise<DiscModule | null> {
         return (await import(/* @vite-ignore */ url)) as DiscModule;
       } catch (error) {
         console.warn('[neoweb] disc helper module unavailable', error);
-        // Do not cache a failed load forever: a later pick may retry it.
-        discModulePromise = undefined;
+        // Do not cache a failed load forever: a later pick may retry it. Only
+        // clear our own load, never a newer one started after a watchdog reset.
+        if (generation === discModuleGeneration) discModulePromise = undefined;
         return null;
       }
     })();
   }
   return discModulePromise;
+}
+
+/**
+ * Abandon a module load that never settled, so the next check starts a fresh
+ * import instead of awaiting the same hung promise. The browser caches the
+ * module URL, so a retry after a non-hung load is cheap.
+ */
+export function resetDiscModuleLoad(): void {
+  discModuleGeneration++;
+  discModulePromise = undefined;
 }
 
 /** Successful member-name reads only; unreadable zips stay retryable. */
