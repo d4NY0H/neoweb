@@ -35,6 +35,7 @@ import type { AppState } from '../main';
 import { GamepadPoller } from '../player/gamepad';
 import { EngineInput } from '../player/input';
 import { buildVfsFromFiles, type DiscVfs } from '../player/cue-vfs';
+import { scanlineLayout } from '../player/scanline-layout';
 import { canUseWorker, createWorkerEngine } from '../player/worker-engine';
 import { mountOsd, type OsdHandle } from './osd';
 
@@ -251,27 +252,34 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // never positioned for a 2:1 picture.
     const intrinsicWidth = pictureSized && canvas.width > 0 ? canvas.width : 304;
     const intrinsicHeight = pictureSized && canvas.height > 0 ? canvas.height : 224;
-    const scale = Math.min(
-      canvasRect.width / intrinsicWidth,
-      canvasRect.height / intrinsicHeight,
-    );
-    const width = intrinsicWidth * scale;
-    const height = intrinsicHeight * scale;
-    crt.style.left = `${canvasRect.left - stageRect.left + (canvasRect.width - width) / 2}px`;
-    crt.style.top = `${canvasRect.top - stageRect.top + (canvasRect.height - height) / 2}px`;
-    crt.style.width = `${width}px`;
-    crt.style.height = `${height}px`;
+    const layout = scanlineLayout({
+      stage: {
+        left: stageRect.left,
+        top: stageRect.top,
+      },
+      canvas: {
+        left: canvasRect.left,
+        top: canvasRect.top,
+        width: canvasRect.width,
+        height: canvasRect.height,
+      },
+      intrinsicWidth,
+      intrinsicHeight,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      // Below two device pixels per row the pattern reads as a grey veil, so
+      // hide the overlay. The preference stays on; a bigger picture brings it
+      // back on the next resize/observer pass.
+      enabled: showScanlines,
+    });
+    crt.style.left = `${layout.left}px`;
+    crt.style.top = `${layout.top}px`;
+    crt.style.width = `${layout.width}px`;
+    crt.style.height = `${layout.height}px`;
     // One scanline per source row, as CRT shaders do: the period scales with
     // the picture, so a 224-row frame always shows 224 lines rather than one
     // line per fixed number of CSS pixels. Overscan can make rows 208-240.
-    const rows = intrinsicHeight;
-    const tile = height / rows;
-    crt.style.setProperty('--nw-scan-tile', `${tile}px`);
-    // Below two device pixels per row the pattern reads as a grey veil, so
-    // hide the overlay. The preference stays on; a bigger picture brings it
-    // back on the next resize/observer pass.
-    const tooSmall = tile * (window.devicePixelRatio || 1) < 2;
-    crt.hidden = !showScanlines || tooSmall;
+    crt.style.setProperty('--nw-scan-tile', `${layout.tile}px`);
+    crt.hidden = layout.hidden;
   }
 
   function setScanlines(value: boolean, persist: boolean): void {

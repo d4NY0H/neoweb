@@ -29,6 +29,20 @@ import {
 import { enterFullscreen } from '../fullscreen';
 import type { AppState } from '../main';
 import { buildVfsFromFiles } from '../player/cue-vfs';
+import {
+  NO_FILE_SELECTED_TEXT,
+  biosStatus,
+  discNote as discNoteText,
+  firstBlocker as firstStartBlocker,
+  romCheckingStatus,
+  romNoFileStatus,
+  romStatus,
+  type BiosDetailModel,
+  type BiosFileSummary,
+  type StartBlocker,
+  type StatusModel,
+  type StatusTone,
+} from './landing-status';
 
 const SLOT_LABELS: Readonly<Record<AssetSlot, string>> = {
   rom: 'ROM',
@@ -50,20 +64,6 @@ const SLOT_ACCEPT: Readonly<Record<RowSlot, string>> = {
   rom: '',
   bios: '.zip',
 };
-
-const REQUIRED_ROM_TEXT =
-  'Required — choose a .neo cartridge image (or a disc image for a CD system)';
-const REQUIRED_BIOS_TEXT =
-  'Required — choose a MAME-format .zip matching the selected system';
-const DISC_SYSTEM_NOTE = 'This disc image needs a CD system.';
-/** Engine BIOS messages with a member list (or very long) go into <details>. */
-const BIOS_DETAILS_MAX = 200;
-const BIOS_DETAILS_POINTER = 'BIOS zip problem — see details.';
-
-interface BiosDetail {
-  label: string;
-  message: string;
-}
 
 function escapeHtml(text: string): string {
   return text
@@ -101,7 +101,7 @@ function fileRow(slot: RowSlot): string {
           aria-hidden="true"
         />
         <span class="file-status" data-status="${slot}" data-tone="empty" role="status">
-          No file selected
+          ${escapeHtml(NO_FILE_SELECTED_TEXT)}
         </span>
       </div>
     </div>
@@ -250,49 +250,46 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   /** Non-blocking note for a stray file dropped on the BIOS row. */
   let biosNote: string | null = null;
   /** Last ROM row status; the required text overrides it while Start is active. */
-  let romStatus: { tone: string; text: string } = {
-    tone: 'empty',
-    text: 'No file selected',
-  };
+  let romStatusModel: StatusModel = romNoFileStatus();
 
   systemSelect.value = state.system;
   updateSystemUi();
 
   function updateSystemUi(): void {
-    const showDiscNote = isDiscKind(slotKinds.rom) && !isCdSystem(state.system);
-    const text = showDiscNote ? DISC_SYSTEM_NOTE : '';
+    const text = discNoteText(isDiscKind(slotKinds.rom), isCdSystem(state.system));
     if (discNote.textContent !== text) discNote.textContent = text;
     biosHint.textContent = `BIOS expected: ${SYSTEM_BIOS_HINTS[state.system]}.`;
     updateMarks();
   }
 
-  function setStatus(slot: RowSlot, tone: string, text: string): void {
+  function setStatus(slot: RowSlot, tone: StatusTone, text: string): void {
     const element = statusElements[slot];
     element.dataset.tone = tone;
     element.textContent = text;
   }
 
-  function setRomStatus(tone: string, text: string): void {
-    romStatus = { tone, text };
+  function setRomStatus(status: StatusModel): void {
+    romStatusModel = status;
     renderRomStatus();
   }
 
   function renderRomStatus(): void {
     const required = startAttempt && !state.files.rom;
-    setStatus(
-      'rom',
-      required ? 'error' : romStatus.tone,
-      required ? REQUIRED_ROM_TEXT : romStatus.text,
-    );
+    const status = required
+      ? romStatus({
+          fileName: null,
+          sizeText: null,
+          trackCount: null,
+          discKind: false,
+          error: null,
+          startAttempt: true,
+        })
+      : romStatusModel;
+    setStatus('rom', status.tone, status.text);
     updateMarks();
   }
 
-  /** Engine messages with a member list (or very long) go into <details>. */
-  function needsBiosDetails(message: string): boolean {
-    return message.includes('found:') || message.length > BIOS_DETAILS_MAX;
-  }
-
-  function renderBiosDetails(details: BiosDetail[]): void {
+  function renderBiosDetails(details: BiosDetailModel[]): void {
     biosDetails.hidden = details.length === 0;
     if (!details.length) biosDetails.open = false;
     biosDetailsBody.replaceChildren();
@@ -300,7 +297,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       const paragraph = document.createElement('p');
       const label = document.createElement('span');
       label.className = 'bios-details-label';
-      label.textContent = detail.label;
+      label.textContent = `${SLOT_LABELS[detail.slot]}:`;
       paragraph.append(label, document.createTextNode(` ${detail.message}`));
       biosDetailsBody.append(paragraph);
     }
@@ -308,67 +305,36 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   /** One status line for the BIOS row, which can hold a main and an aux zip. */
   function renderBiosStatus(): void {
-    const bios = state.files.bios;
-    const bios2 = state.files.bios2;
-    const parts: string[] = [];
-    if (bios) parts.push(`${bios.name} · ${formatBytes(bios.size)}`);
-    if (bios2) parts.push(`${bios2.name} · ${formatBytes(bios2.size)} (second BIOS)`);
-    const names = parts.join(' + ');
-
-    // Keep the row in step with start(): a green row must never hide a blocker.
-    const problems: string[] = [];
-    const details: BiosDetail[] = [];
-    const addError = (slot: 'bios' | 'bios2', message: string): void => {
-      if (!inlineErrors.has(slot) && needsBiosDetails(message)) {
-        details.push({ label: `${SLOT_LABELS[slot]}:`, message });
-      } else {
-        problems.push(message);
-      }
-    };
-    if (slotErrors.bios) addError('bios', slotErrors.bios);
-    if (slotErrors.bios2) addError('bios2', slotErrors.bios2);
-    if (!bios && bios2) {
-      problems.push('main BIOS missing — add the zip it belongs to');
-    }
-    if (!bios && !bios2 && startAttempt) {
-      problems.push(REQUIRED_BIOS_TEXT);
-    }
-    if (
-      (state.system === 'cdf' || state.system === 'cdt') &&
-      bios &&
-      !bios2
-    ) {
-      problems.push('second BIOS missing — select neocdz.zip too');
-    }
-    if (details.length) problems.push(BIOS_DETAILS_POINTER);
-
-    const text = [names, ...problems, biosNote]
-      .filter((part) => !!part)
-      .join(' — ');
-    const tone = problems.length
-      ? 'error'
-      : biosNote
-        ? 'pending'
-        : names
-          ? 'ok'
-          : 'empty';
-    setStatus('bios', tone, text || 'No file selected');
-    renderBiosDetails(details);
+    const summarize = (file: File | null): BiosFileSummary | null =>
+      file ? { name: file.name, sizeText: formatBytes(file.size) } : null;
+    const status = biosStatus({
+      main: summarize(state.files.bios),
+      second: summarize(state.files.bios2),
+      mainError: slotErrors.bios,
+      secondError: slotErrors.bios2,
+      mainErrorAlwaysInline: inlineErrors.has('bios'),
+      secondErrorAlwaysInline: inlineErrors.has('bios2'),
+      note: biosNote,
+      startAttempt,
+      needsSecondBios: state.system === 'cdf' || state.system === 'cdt',
+    });
+    setStatus('bios', status.tone, status.text);
+    renderBiosDetails(status.details);
     updateMarks();
   }
 
   /** First problem that blocks Start, in the order the user must fix them. */
-  function firstBlocker(): RowSlot | 'system' | null {
-    if (!state.files.rom || slotErrors.rom) return 'rom';
-    if (!state.files.bios || slotErrors.bios || slotErrors.bios2) return 'bios';
-    if (
-      (state.system === 'cdf' || state.system === 'cdt') &&
-      !state.files.bios2
-    ) {
-      return 'bios';
-    }
-    if (isDiscKind(slotKinds.rom) && !isCdSystem(state.system)) return 'system';
-    return null;
+  function firstBlocker(): StartBlocker {
+    return firstStartBlocker({
+      romPresent: !!state.files.rom,
+      romError: slotErrors.rom,
+      biosPresent: !!state.files.bios,
+      biosError: slotErrors.bios,
+      bios2Error: slotErrors.bios2,
+      needsSecondBios: state.system === 'cdf' || state.system === 'cdt',
+      bios2Present: !!state.files.bios2,
+      discOnNonCd: isDiscKind(slotKinds.rom) && !isCdSystem(state.system),
+    });
   }
 
   /** Red mark on the first blocker only; before Start there is none. */
@@ -404,45 +370,63 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       slotErrors.rom = null;
       slotKinds.rom = null;
       pending.delete('rom');
-      setRomStatus('empty', 'No file selected');
+      setRomStatus(romNoFileStatus());
       updateSystemUi();
       return false;
     }
 
     pending.add('rom');
-    setRomStatus('pending', `Checking ${file.name}…`);
+    setRomStatus(romCheckingStatus(file.name));
     let usable = false;
 
     try {
       let kind: AssetKind | null;
       let error: string | null = null;
-      let status: string;
+      let sizeText: string;
+      let trackCount: number | null = null;
       if (disc.length) {
         const vfs = await buildVfsFromFiles(disc);
         const size = disc.reduce((sum, f) => sum + f.size, 0);
         kind = 'cd-disc-files';
-        status = `${file.name} + ${vfs.files.size - 1} track file(s) · ${formatBytes(size)} (CD disc image)`;
+        sizeText = formatBytes(size);
+        trackCount = vfs.files.size - 1;
       } else {
         const inspection = await inspectAsset('rom', file);
         kind = inspection.kind;
         error = inspection.error;
         // A lone .cue never reaches this branch; the others are one file.
-        status = `${file.name} · ${formatBytes(file.size)}${
-          isDiscKind(kind) ? ' (CD disc image)' : ''
-        }`;
+        sizeText = formatBytes(file.size);
       }
       if (disposed || token !== inspectionTokens.rom) return null;
 
       slotErrors.rom = error;
       slotKinds.rom = kind;
-      setRomStatus(error ? 'error' : 'ok', error ?? status);
+      setRomStatus(
+        romStatus({
+          fileName: file.name,
+          sizeText,
+          trackCount,
+          discKind: isDiscKind(kind),
+          error,
+          startAttempt,
+        }),
+      );
       usable = error === null;
     } catch (error) {
       if (disposed || token !== inspectionTokens.rom) return null;
       slotErrors.rom =
         error instanceof Error ? error.message : 'Unknown file read error.';
       slotKinds.rom = null;
-      setRomStatus('error', slotErrors.rom ?? 'Unknown file read error.');
+      setRomStatus(
+        romStatus({
+          fileName: file.name,
+          sizeText: formatBytes(file.size),
+          trackCount: null,
+          discKind: false,
+          error: slotErrors.rom,
+          startAttempt,
+        }),
+      );
     } finally {
       if (token === inspectionTokens.rom) pending.delete('rom');
     }
