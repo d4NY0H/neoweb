@@ -1,5 +1,6 @@
 import { manifest } from './geolith.manifest.js';
 import { extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js';
+import { paceAudioClock } from './geolith.pacer.js';
 import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js';
 export { manifest };
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
@@ -996,10 +997,18 @@ export async function load(config) {
     // is the frame deadline, not a buffer-feedback loop. Prefill 2 frames
     // (~34 ms) instead of the old ~90 ms queue and adapt to 3 after the first
     // underrun. Catch-up is capped at 2 frames so a stall cannot inject a
-    // multi-frame main-thread burst.
+    // multi-frame main-thread burst. The decision lives in geolith.pacer.ts so
+    // the stall fallback is unit-tested; it runs on the wall clock after
+    // STALL_MS without audio progress and re-anchors (flush + prefill) when the
+    // audio clock returns.
     const MAX_CATCHUP = 2;
     const PREFILL_MIN = 2;
     const PREFILL_MAX = 3;
+    /**
+     * Silence after which a `running` audio clock is treated as stalled. Above
+     * the 34-51 ms prefill jitter, below the point where a freeze is invisible.
+     */
+    const STALL_MS = 100;
     let rafId = 0;
     let running = false;
     let paused = false;
@@ -1044,6 +1053,9 @@ export async function load(config) {
     let audioClockZero = 0;
     let underrunsSeen = 0;
     let audioWasRunning = false;
+    let lastAudioSeconds = 0;
+    let lastProgressMs = 0;
+    let stalled = false;
     const runFrames = (count) => {
         for (let i = 0; i < count; i++) {
             mod._geowasm_skip_render(i < count - 1 ? 1 : 0);
@@ -1085,13 +1097,19 @@ export async function load(config) {
     };
     /**
      * Start the audio deadline at the current audio clock and prefill the queue.
-     * Called on the first running tick after start/resume and whenever the
-     * context transitions from suspended to running.
+     * Called on the first running tick after start/resume, whenever the context
+     * transitions from suspended to running, and when the audio clock comes back
+     * after a stall (`reanchor`). `audioSeconds` is read once per tick by the
+     * caller so every decision uses the same clock sample.
      */
-    const calibrateAudioClock = () => {
-        audioClockZero = audioCtx.currentTime;
+    const calibrateAudioClock = (audioSeconds, wallMs) => {
+        audioClockZero = audioSeconds;
         framesProduced = 0;
         wallClockStart = 0;
+        wallClockFrames = 0;
+        lastAudioSeconds = audioSeconds;
+        lastProgressMs = wallMs;
+        stalled = false;
         underrunsSeen = readUnderruns();
         if (audioCtx.state === 'running') {
             sink.port.postMessage('flush');
@@ -1111,31 +1129,40 @@ export async function load(config) {
             mouseDy = 0;
         }
         const audioRunning = audioCtx.state === 'running';
+        const audioSeconds = audioCtx.currentTime;
         if (audioRunning && !audioWasRunning)
-            calibrateAudioClock();
+            calibrateAudioClock(audioSeconds, now);
         audioWasRunning = audioRunning;
-        let frames = 0;
-        if (audioRunning) {
-            const due = prefillFrames +
-                Math.floor((audioCtx.currentTime - audioClockZero) * framerate);
-            frames = Math.max(0, Math.min(MAX_CATCHUP, due - framesProduced));
-        }
-        else {
-            // Wall-clock fallback (audio blocked): accumulate at the core framerate.
-            if (!wallClockStart) {
-                wallClockStart = now;
-                wallClockFrames = 0;
-            }
-            const due = Math.floor(((now - wallClockStart) / 1000) * framerate);
-            frames = due - wallClockFrames;
-            wallClockFrames = due;
-        }
-        frames = Math.max(0, Math.min(MAX_CATCHUP, frames));
-        if (frames > 0) {
-            runFrames(frames);
-            framesProduced += frames;
+        const decision = paceAudioClock({
+            audioSeconds,
+            wallMs: now,
+            framesProduced,
+            framerate,
+            prefillFrames,
+            lastAudioSeconds,
+            lastProgressMs,
+            running: audioRunning,
+            paused,
+            stallMs: STALL_MS,
+            maxCatchup: MAX_CATCHUP,
+            audioClockZero,
+            stalled,
+            wallStartMs: wallClockStart,
+            wallFrames: wallClockFrames,
+        });
+        if (decision.reanchor)
+            calibrateAudioClock(audioSeconds, now);
+        if (decision.frames > 0) {
+            runFrames(decision.frames);
             renderFrame();
         }
+        framesProduced = decision.framesProduced;
+        audioClockZero = decision.audioClockZero;
+        lastAudioSeconds = decision.lastAudioSeconds;
+        lastProgressMs = decision.lastProgressMs;
+        stalled = decision.stalled;
+        wallClockStart = decision.wallStartMs;
+        wallClockFrames = decision.wallFrames;
         const underruns = readUnderruns();
         if (underruns > underrunsSeen) {
             underrunsSeen = underruns;

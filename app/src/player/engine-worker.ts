@@ -239,12 +239,16 @@ class WorkerAudioNode {
   readonly port = {
     onmessage: null as ((event: MessageEvent) => void) | null,
     /**
-     * The SDK posts a `'flush'` sentinel to the worklet on resume. There is no
-     * worklet queue here — the ring flush happens in the control block (see
-     * `flushRing`), so the sentinel must not reach `writeRing` as sample data.
+     * The SDK posts a `'flush'` sentinel on resume and on a stall re-anchor.
+     * There is no worklet queue here; the sentinel drops the ring backlog in
+     * the control block (see `flushRing`) and must not reach `writeRing` as
+     * sample data.
      */
     postMessage: (chunk: Int16Array | 'flush'): void => {
-      if (typeof chunk === 'string') return;
+      if (chunk === 'flush') {
+        flushRing();
+        return;
+      }
       writeRing(chunk);
     },
   };
