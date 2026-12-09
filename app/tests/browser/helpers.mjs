@@ -40,6 +40,34 @@ export async function newPage(browser) {
   return { context, page };
 }
 
+/**
+ * Record browser console warnings and errors for one page.
+ *
+ * The returned `assertClean()` fails when anything was recorded. Logs
+ * (console.log/info/debug) are ignored: the app uses them for dev-only
+ * diagnostics and they are not a failure signal. A test that deliberately
+ * provokes a failure should avoid the console-noise path where possible; if it
+ * cannot, it must filter explicitly instead of dropping the guard.
+ */
+export function watchConsole(page) {
+  const problems = [];
+  page.on('console', (message) => {
+    const type = message.type();
+    if (type !== 'warning' && type !== 'error') return;
+    problems.push(`${type}: ${message.text()}`);
+  });
+  return {
+    problems,
+    assertClean(context = 'unexpected browser console output') {
+      assert.deepEqual(
+        problems,
+        [],
+        `${context}:\n- ${problems.join('\n- ')}`,
+      );
+    },
+  };
+}
+
 /** Minimal stored (uncompressed) zip with zero-filled members. */
 export function makeZip(members) {
   const localParts = [];

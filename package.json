@@ -10,6 +10,7 @@
     "build": "npm --prefix app run build",
     "typecheck": "npm --prefix app run typecheck",
     "test": "npm --prefix app run test",
+    "test:browser": "npm --prefix app run test:browser",
     "engine:build": "cd engine && make build-wasm-ci build-sdk",
     "engine:sync-artifacts": "node engine/scripts/emit-esm-wrapper.mjs && cp engine/dist/geolith/geolith.js engine/dist/geolith/geolith.wasm engine/dist/geolith/geolith.sdk.js engine/dist/geolith/geolith.pacer.js engine/dist/geolith/geolith.options.js engine/dist/geolith/geolith.manifest.js engine/dist/geolith/geolith.disc.js engine/dist/geolith/geolith.esm.js app/public/engine/"
   }

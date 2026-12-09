@@ -32,11 +32,13 @@ import {
   statusTone,
   waitForPlayerRunning,
   waitForStatus,
+  watchConsole,
 } from './helpers.mjs';
 
 let browser;
 let context;
 let page;
+let consoleLog;
 
 before(async () => {
   browser = await launchChromium();
@@ -48,13 +50,22 @@ after(async () => {
 
 beforeEach(async () => {
   ({ context, page } = await newPage(browser));
+  consoleLog = watchConsole(page);
   await page.goto(`${baseUrl}/`);
   await page.locator('[data-action="start-windowed"]').waitFor();
 });
 
 afterEach(async () => {
-  await context?.close();
-  context = undefined;
+  try {
+    // Landing tests must stay free of warnings and errors. Only the deliberate
+    // inspector-stub test below degrades the app, and it does so without
+    // tripping the app's module-load warning path.
+    consoleLog?.assertClean('unexpected console output in a landing test');
+  } finally {
+    consoleLog = undefined;
+    await context?.close();
+    context = undefined;
+  }
 });
 
 async function chooseRom(files) {
@@ -257,7 +268,29 @@ test('a CD BIOS error clears when the system switches back to a cartridge', asyn
 });
 
 test('an unavailable BIOS inspector turns the BIOS row red instead of green', async () => {
-  await page.route('**/engine/geolith.disc.js', (route) => route.abort());
+  // Replace the inspection helper with a stub whose zip reader always fails.
+  // This reproduces "the BIOS zip could not be inspected" without aborting the
+  // module request: an aborted fetch is the app's own warning path and would
+  // (correctly) spray `disc helper module unavailable` into every test run.
+  const stub = [
+    'export function readZipEntries() {',
+    '  throw new Error("stub: unreadable zip");',
+    '}',
+    'export function normalizeCueSheet() {',
+    '  throw new Error("stub: unavailable");',
+    '}',
+    'export function normalizeBiosZip() {',
+    '  throw new Error("stub: unavailable");',
+    '}',
+    '',
+  ].join('\n');
+  await page.route('**/engine/geolith.disc.js', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/javascript',
+      body: stub,
+    }),
+  );
   await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
   await waitForStatus(page, 'rom', { tone: 'ok' });
   await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
