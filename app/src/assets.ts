@@ -213,6 +213,8 @@ export function loadDiscModule(): Promise<DiscModule | null> {
         return (await import(/* @vite-ignore */ url)) as DiscModule;
       } catch (error) {
         console.warn('[neoweb] disc helper module unavailable', error);
+        // Do not cache a failed load forever: a later pick may retry it.
+        discModulePromise = undefined;
         return null;
       }
     })();
@@ -220,15 +222,28 @@ export function loadDiscModule(): Promise<DiscModule | null> {
   return discModulePromise;
 }
 
-/** Member names of a zip, read through the engine's zip reader. */
+/** Successful member-name reads only; unreadable zips stay retryable. */
+const memberNameCache = new WeakMap<File, string[]>();
+
+/**
+ * Member names of a zip, read through the engine's zip reader.
+ *
+ * Successful reads are cached per File: switching the hardware selector
+ * re-inspects the same selection, and a BIOS zip may be tens of megabytes.
+ * Failures are never cached so a later attempt can retry.
+ */
 export async function readZipMemberNames(file: File): Promise<string[] | null> {
   // Never pull a disc-sized archive into memory just to list its names.
   if (file.size > MAX_BIOS_ZIP_BYTES) return null;
+  const cached = memberNameCache.get(file);
+  if (cached) return cached;
   const module = await loadDiscModule();
   if (!module) return null;
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return module.readZipEntries(bytes).map((entry) => entry.name);
+    const names = module.readZipEntries(bytes).map((entry) => entry.name);
+    memberNameCache.set(file, names);
+    return names;
   } catch {
     return null;
   }
@@ -265,6 +280,8 @@ export interface BiosPair {
   aux: File | null;
   /** A picked file that is not a BIOS (a game, a disc image, a huge archive). */
   stray: File | null;
+  /** Later picks of a BIOS role already filled in this selection. */
+  ignored: File[];
   /** False when the new selection held no BIOS at all (only a stray file). */
   picked: boolean;
 }
@@ -319,12 +336,16 @@ async function biosKind(file: File): Promise<BiosKind> {
  * `existing` keeps the complementary slot across picks, so the second CD zip
  * can be added later. A new main family (a cartridge set after a CD set, or
  * the other way round) replaces the old one.
+ *
+ * A second zip for a role that this same pick already filled is not silently
+ * dropped: it comes back in `ignored` so the row can report it.
  */
 export async function routeBiosFiles(
   files: readonly File[],
   existing: readonly File[] = [],
 ): Promise<BiosPair> {
   const picked = new Map<BiosKind, File>();
+  const ignored: File[] = [];
   let stray: File | null = null;
   for (const file of files) {
     const kind = await biosKind(file);
@@ -332,7 +353,12 @@ export async function routeBiosFiles(
       stray = stray ?? file;
       continue;
     }
-    if (!picked.has(kind)) picked.set(kind, file);
+    if (picked.has(kind)) {
+      // Two zips of the same role: keep the first and report the rest.
+      ignored.push(file);
+      continue;
+    }
+    picked.set(kind, file);
   }
 
   const kinds = new Map<BiosKind, File>();
@@ -378,12 +404,18 @@ export async function routeBiosFiles(
   const irrmaze = kinds.get('irrmaze') ?? null;
 
   const hasPicked = picked.size > 0;
-  if (front && neocdz) return { main: front, aux: neocdz, stray, picked: hasPicked };
-  if (front) return { main: front, aux: irrmaze, stray, picked: hasPicked };
-  if (cart) return { main: cart, aux: irrmaze, stray, picked: hasPicked };
-  if (neocdz) return { main: neocdz, aux: irrmaze, stray, picked: hasPicked };
-  if (irrmaze) return { main: null, aux: irrmaze, stray, picked: hasPicked };
-  return { main: null, aux: null, stray, picked: hasPicked };
+  if (front && neocdz) {
+    return { main: front, aux: neocdz, stray, ignored, picked: hasPicked };
+  }
+  if (front) return { main: front, aux: irrmaze, stray, ignored, picked: hasPicked };
+  if (cart) return { main: cart, aux: irrmaze, stray, ignored, picked: hasPicked };
+  if (neocdz) {
+    return { main: neocdz, aux: irrmaze, stray, ignored, picked: hasPicked };
+  }
+  if (irrmaze) {
+    return { main: null, aux: irrmaze, stray, ignored, picked: hasPicked };
+  }
+  return { main: null, aux: null, stray, ignored, picked: hasPicked };
 }
 
 /**

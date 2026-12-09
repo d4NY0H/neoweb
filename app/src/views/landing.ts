@@ -30,7 +30,9 @@ import { enterFullscreen } from '../fullscreen';
 import type { AppState } from '../main';
 import { buildVfsFromFiles } from '../player/cue-vfs';
 import {
+  BIOS_CHECK_UNAVAILABLE_TEXT,
   NO_FILE_SELECTED_TEXT,
+  biosRowNote,
   biosStatus,
   discNote as discNoteText,
   firstBlocker as firstStartBlocker,
@@ -53,6 +55,13 @@ const SLOT_LABELS: Readonly<Record<AssetSlot, string>> = {
 /** Slots that have their own row in the UI (the BIOS picker takes both). */
 const ROW_SLOTS = ['rom', 'bios'] as const;
 type RowSlot = (typeof ROW_SLOTS)[number];
+
+/** Outcome of one BIOS pick, so the drop summary can report ignored files. */
+interface BiosPickResult {
+  applied: boolean;
+  /** Files dropped because their BIOS role was already filled by this pick. */
+  ignored: number;
+}
 
 const SLOT_HINTS: Readonly<Record<RowSlot, string>> = {
   rom: '.neo cartridge. CD: select the .cue and all its tracks (bin, img, iso, wav, flac) together, or one .chd',
@@ -79,6 +88,24 @@ function isGeolithSystem(value: string): value is GeolithSystem {
 
 function isDiscKind(kind: AssetKind | null): boolean {
   return kind === 'cd-disc-chd' || kind === 'cd-disc-files';
+}
+
+/**
+ * Drop summary text: action only. When a BIOS pick ignored a duplicate, say
+ * how many files were actually added; the row note explains why.
+ */
+function dropSummaryText(
+  applied: boolean,
+  ignored: number,
+  files: readonly File[],
+): string {
+  const names =
+    files.length > 1 ? `${files.length} files` : (files[0]?.name ?? 'file');
+  if (!applied) return `Ignored: ${names}`;
+  if (ignored > 0) {
+    return `Added: ${files.length - ignored} of ${files.length} files`;
+  }
+  return `Added: ${names}`;
 }
 
 function fileRow(slot: RowSlot): string {
@@ -226,6 +253,15 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   };
   /** Slots whose current error is a short read failure: always inline, never in <details>. */
   const inlineErrors = new Set<'bios' | 'bios2'>();
+  /**
+   * BIOS error text currently owned by checkCdBios, per slot. Tracking the
+   * exact text (and file) means only a CD-owned error is ever cleared, never a
+   * genuine file-level error that happens to sit on the same row.
+   */
+  const cdBiosError: Record<
+    'bios' | 'bios2',
+    { text: string; file: File } | null
+  > = { bios: null, bios2: null };
   /** Classified headers, used to catch e.g. a disc image on a cartridge system. */
   const slotKinds: Record<AssetSlot, AssetKind | null> = {
     rom: null,
@@ -441,7 +477,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
    * only one role keeps the other existing file, so the second zip can be
    * added in a later pick.
    */
-  async function selectBiosFiles(selection: File[]): Promise<boolean | null> {
+  async function selectBiosFiles(
+    selection: File[],
+  ): Promise<BiosPickResult | null> {
     const token = ++inspectionTokens.bios;
     cdBiosToken++;
     pending.add('bios');
@@ -457,12 +495,16 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       const strayNote = pair.stray
         ? `“${pair.stray.name}” looks like a game, not a BIOS. Use the ROM row for it.`
         : null;
+      const note = biosRowNote(
+        strayNote,
+        pair.ignored.map((file) => file.name),
+      );
 
       if (!pair.picked) {
         // Nothing usable: keep the current selection and only report the file.
-        biosNote = strayNote;
+        biosNote = note;
         renderBiosStatus();
-        return false;
+        return { applied: false, ignored: pair.ignored.length };
       }
 
       const nextMain = pair.main;
@@ -473,9 +515,12 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       slotErrors.bios2 = null;
       inlineErrors.delete('bios');
       inlineErrors.delete('bios2');
+      // A new pick owns its errors now; the CD check starts from scratch.
+      cdBiosError.bios = null;
+      cdBiosError.bios2 = null;
       slotKinds.bios = null;
       slotKinds.bios2 = null;
-      biosNote = strayNote;
+      biosNote = note;
 
       const check = async (
         slot: 'bios' | 'bios2',
@@ -499,7 +544,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
       if (disposed || token !== inspectionTokens.bios) return null;
       renderBiosStatus();
-      return true;
+      return { applied: true, ignored: pair.ignored.length };
     } finally {
       if (token === inspectionTokens.bios) pending.delete('bios');
     }
@@ -527,6 +572,25 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   }
 
   /**
+   * Drop the BIOS errors the CD check currently owns. A genuine file-level
+   * error (different text or a different file) is left on the row.
+   */
+  function clearCdBiosErrors(): void {
+    for (const slot of ['bios', 'bios2'] as const) {
+      const owned = cdBiosError[slot];
+      cdBiosError[slot] = null;
+      if (
+        owned &&
+        slotErrors[slot] === owned.text &&
+        state.files[slot] === owned.file
+      ) {
+        slotErrors[slot] = null;
+        inlineErrors.delete(slot);
+      }
+    }
+  }
+
+  /**
    * Validate CD BIOS archives by member name (same rules the engine applies),
    * so a wrong neocd/neocdz assignment is reported on the landing page instead
    * of after the player has already booted.
@@ -534,11 +598,30 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   async function checkCdBios(): Promise<void> {
     const token = ++cdBiosToken;
     const system = state.system;
-    if (!isCdSystem(system)) return;
+    if (!isCdSystem(system)) {
+      // A CD-only BIOS error must not block Start on a cartridge system.
+      clearCdBiosErrors();
+      renderBiosStatus();
+      return;
+    }
     const module = await loadDiscModule();
-    if (!module) return;
+    if (!module) {
+      if (disposed || token !== cdBiosToken || system !== state.system) return;
+      const file = state.files.bios;
+      if (!file) return;
+      // The promise is cleared on failure, so a later pick or system change
+      // retries the load; until then the check, not the row, is unavailable.
+      slotErrors.bios = BIOS_CHECK_UNAVAILABLE_TEXT;
+      cdBiosError.bios = { text: BIOS_CHECK_UNAVAILABLE_TEXT, file };
+      inlineErrors.add('bios');
+      renderBiosStatus();
+      return;
+    }
 
-    const check = async (slot: AssetSlot, role: 'main' | 'aux'): Promise<void> => {
+    const check = async (
+      slot: 'bios' | 'bios2',
+      role: 'main' | 'aux',
+    ): Promise<void> => {
       const file = state.files[slot];
       // An oversized file was already rejected; do not read it into memory.
       if (!file || file.size > MAX_BIOS_ZIP_BYTES) return;
@@ -551,10 +634,22 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         ) {
           return; // a newer check, another system or another file owns the slot
         }
-        if (slot !== 'rom') {
-          if (message !== null && readError) inlineErrors.add(slot);
-          else inlineErrors.delete(slot);
+        const owned = cdBiosError[slot];
+        if (message === null) {
+          cdBiosError[slot] = null;
+          if (
+            owned &&
+            slotErrors[slot] === owned.text &&
+            state.files[slot] === owned.file
+          ) {
+            slotErrors[slot] = null;
+            inlineErrors.delete(slot);
+          }
+          return;
         }
+        cdBiosError[slot] = { text: message, file };
+        if (readError) inlineErrors.add(slot);
+        else inlineErrors.delete(slot);
         slotErrors[slot] = message;
       };
       try {
@@ -662,8 +757,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   inputs.bios.addEventListener('change', () => {
     const picked = [...(inputs.bios.files ?? [])];
     inputs.bios.value = '';
-    void selectBiosFiles(picked).then(async (applied) => {
-      if (applied === null) return;
+    void selectBiosFiles(picked).then(async (result) => {
+      if (result === null) return;
       await withValidation(async () => {
         await autoDetectSystem();
         await checkCdBios();
@@ -680,6 +775,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   /** Route a drop onto one row and refresh the derived UI. */
   async function dropIntoSlot(slot: RowSlot, files: File[]): Promise<void> {
     let applied = false;
+    let ignored = 0;
     if (slot === 'rom') {
       const result = await selectRomFiles(files);
       if (result === null) return;
@@ -687,18 +783,15 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     } else {
       const result = await selectBiosFiles(files);
       if (result === null) return;
-      applied = result;
+      applied = result.applied;
+      ignored = result.ignored;
     }
     await withValidation(async () => {
       await autoDetectSystem();
       await checkCdBios();
       renderBiosStatus();
     });
-    const names =
-      files.length > 1 ? `${files.length} files` : (files[0]?.name ?? 'file');
-    dropSummary.textContent = applied
-      ? `Added: ${names}`
-      : `Ignored: ${names}`;
+    dropSummary.textContent = dropSummaryText(applied, ignored, files);
   }
 
   // Drag & drop is per row (ROM / BIOS). The BIOS row takes one zip or both CD
@@ -728,8 +821,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     const current = [state.files.bios, state.files.bios2].filter(
       (file): file is File => !!file,
     );
-    void selectBiosFiles(current).then(async (applied) => {
-      if (applied === null) return;
+    void selectBiosFiles(current).then(async (result) => {
+      if (result === null) return;
       await withValidation(async () => {
         await checkCdBios();
         renderBiosStatus();

@@ -18,6 +18,10 @@ export const NO_FILE_SELECTED_TEXT = 'No file selected';
 export const SECOND_BIOS_MISSING_TEXT = 'second BIOS missing — select neocdz.zip too';
 export const MAIN_BIOS_MISSING_TEXT = 'main BIOS missing — add the zip it belongs to';
 export const SECOND_BIOS_SUFFIX = ' (second BIOS)';
+export const BIOS_CHECK_UNAVAILABLE_TEXT =
+  'BIOS check unavailable — the engine BIOS helper did not load. Reload the page.';
+export const IGNORED_BIOS_NOTE_TEXT =
+  'ignored — a zip for the same BIOS role is already selected.';
 
 export type StatusTone = 'empty' | 'pending' | 'ok' | 'error';
 export type RowSlot = 'rom' | 'bios';
@@ -170,6 +174,27 @@ export function biosStatus(input: BiosStatusInput): BiosStatusModel {
         ? 'ok'
         : 'empty';
   return { tone, text: text || NO_FILE_SELECTED_TEXT, details };
+}
+
+/** Note for duplicate same-role BIOS zips in a single selection. */
+export function ignoredBiosNote(names: readonly string[]): string | null {
+  if (!names.length) return null;
+  const quoted = names.map((name) => `“${name}”`).join(', ');
+  return `${quoted} ${IGNORED_BIOS_NOTE_TEXT}`;
+}
+
+/**
+ * BIOS row note from the stray-file note and ignored duplicates, each reported
+ * once so the stray message is never repeated.
+ */
+export function biosRowNote(
+  strayNote: string | null,
+  ignoredNames: readonly string[],
+): string | null {
+  const parts = [strayNote, ignoredBiosNote(ignoredNames)].filter(
+    (part): part is string => !!part,
+  );
+  return parts.length ? parts.join(' ') : null;
 }
 
 /** First problem that blocks Start, in the order the user must fix them. */
