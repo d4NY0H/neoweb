@@ -119,7 +119,6 @@ export function mountOsd(
   container.innerHTML = OSD_MARKUP;
 
   const pad = container.querySelector<HTMLElement>('.nw-pad')!;
-  const faceCluster = container.querySelector<HTMLElement>('.nw-face')!;
   const faceButtons = Array.from(
     container.querySelectorAll<HTMLButtonElement>('.nw-face__btn'),
   );
@@ -144,7 +143,6 @@ export function mountOsd(
   }
   if (
     !pad ||
-    !faceCluster ||
     faceButtons.length !== 4 ||
     padButtons.length !== 4 ||
     !fullscreenButton ||
@@ -169,13 +167,6 @@ export function mountOsd(
       button.classList.toggle('is-active', actionsNow?.includes(dir) ?? false);
     }
     pad.classList.toggle('is-active', (actionsNow?.length ?? 0) > 0);
-  }
-
-  function syncFaceActive(): void {
-    faceCluster.classList.toggle(
-      'is-active',
-      faceButtons.some((button) => button.classList.contains('is-pressed')),
-    );
   }
 
   function pressFor(pointerId: number, next: readonly Action[]): void {
@@ -205,7 +196,6 @@ export function mountOsd(
         setPadVisual(null);
       }
     }
-    syncFaceActive();
   }
 
   function releaseAllPointers(): void {
@@ -285,7 +275,6 @@ export function mountOsd(
       button.setPointerCapture(event.pointerId);
       pressFor(event.pointerId, [action]);
       button.classList.add('is-pressed');
-      syncFaceActive();
     });
 
     const end = (event: PointerEvent): void => {
@@ -379,7 +368,6 @@ export function mountOsd(
       input.release(action);
       button.classList.remove('is-pressed', 'is-active');
       if (PAD_DIRS.includes(action)) pad.classList.remove('is-active');
-      syncFaceActive();
     };
     button.addEventListener('keydown', (event) => {
       if (event.code !== 'Space' && event.code !== 'Enter') return;
@@ -394,7 +382,6 @@ export function mountOsd(
       } else {
         button.classList.add('is-pressed');
       }
-      syncFaceActive();
     });
     button.addEventListener('keyup', (event) => {
       if (event.code !== 'Space' && event.code !== 'Enter') return;

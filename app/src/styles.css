@@ -701,7 +701,11 @@ code {
   line-height: 1;
   text-shadow: var(--nw-osd-text-shadow);
   touch-action: none;
-  transition: background 120ms, transform 120ms;
+  transition:
+    background 120ms,
+    border-color 120ms,
+    box-shadow 120ms,
+    transform 120ms;
 }
 
 .nw-face__btn--a { --nw-face-color: var(--nw-btn-a); bottom: 0; left: calc(50% - var(--nw-face) / 2); }
@@ -709,9 +713,16 @@ code {
 .nw-face__btn--c { --nw-face-color: var(--nw-btn-c); top: calc(50% - var(--nw-face) / 2); left: 0; }
 .nw-face__btn--d { --nw-face-color: var(--nw-btn-d); top: 0; left: calc(50% - var(--nw-face) / 2); }
 
+/* Only the pressed button reacts. A cluster-level highlight made all four
+   look pressed at once, which is ambiguous one-handed. The ring plus the
+   deeper scale keep a single press readable without touching its neighbours. */
 .nw-face__btn.is-pressed {
   background: var(--nw-osd-fill-press);
-  transform: scale(0.96);
+  border-color: var(--nw-face-color, var(--nw-text));
+  box-shadow:
+    0 0 0 2px var(--nw-face-color, var(--nw-text)),
+    var(--nw-osd-shadow);
+  transform: scale(0.94);
 }
 
 /* Select / Start pills in the bottom corners. */
@@ -1214,6 +1225,10 @@ code {
   height: 100dvh;
   overflow: auto;
   background: var(--bg);
+  /* Stop iOS Safari from rubber-banding this fixed layer or turning a
+     downward swipe into pull-to-refresh. Panning/scrolling stays available:
+     the player already traps its own gestures. */
+  overscroll-behavior: none;
 }
 
 /* --------------------------------------------------------------- responsive */

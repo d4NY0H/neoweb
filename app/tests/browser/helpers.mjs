@@ -41,6 +41,69 @@ export async function newPage(browser) {
 }
 
 /**
+ * Real mobile emulation: touch input, a 390×844 CSS viewport and DPR 3.
+ *
+ * `isMobile`/`hasTouch` do more than resize the page: current Playwright
+ * Chromium reports the primary pointer as `coarse` with no hover. The app's
+ * default OSD visibility is built on `(pointer: fine) and (hover: hover)`, so
+ * a desktop context with a narrow viewport would silently test the wrong
+ * branch. Do not fake the media query with an init script: that would hide a
+ * Chromium regression instead of surfacing it.
+ *
+ * `assertMobileMediaEmulation` is called here so every mobile test fails with
+ * an explanation if a future Chromium stops emulating the pointer. It has been
+ * verified to work with Chromium 159 as shipped by Playwright 1.65.
+ */
+export async function newMobilePage(browser, options = {}) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 3,
+    ...options,
+  });
+  const page = await context.newPage();
+  try {
+    await assertMobileMediaEmulation(page);
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
+  return { context, page };
+}
+
+/**
+ * Guard the assumption behind the mobile tests: Chromium's mobile emulation
+ * must flip the `pointer`/`hover` media queries the app keys off. If it does
+ * not, the tests would exercise the desktop OSD path while pretending to be a
+ * phone — fail loudly and report the limitation instead.
+ */
+export async function assertMobileMediaEmulation(page) {
+  const media = await page.evaluate(() => ({
+    fine: matchMedia('(pointer: fine) and (hover: hover)').matches,
+    coarse: matchMedia('(pointer: coarse)').matches,
+    hover: matchMedia('(hover: hover)').matches,
+    maxTouchPoints: navigator.maxTouchPoints,
+  }));
+  assert.equal(
+    media.fine,
+    false,
+    `Chromium mobile emulation does not report a coarse pointer: ` +
+      `(pointer: fine) and (hover: hover) still matches (maxTouchPoints ` +
+      `${media.maxTouchPoints}, coarse ${media.coarse}, hover ${media.hover}). ` +
+      `The mobile suite cannot test the touch OSD defaults like this; do not ` +
+      `fake the media query in an init script.`,
+  );
+  assert.equal(
+    media.coarse,
+    true,
+    `Chromium mobile emulation reports neither fine nor coarse pointer ` +
+      `(maxTouchPoints ${media.maxTouchPoints}, hover ${media.hover}).`,
+  );
+  return media;
+}
+
+/**
  * Record browser console warnings and errors for one page.
  *
  * The returned `assertClean()` fails when anything was recorded. Logs
@@ -234,6 +297,27 @@ export async function waitForPlayerRunning(page) {
       .textContent();
     assert.fail(`emulator boot failed: ${detail}`);
   }
+}
+
+/**
+ * Pick the in-memory cartridge and BIOS and wait until the landing page
+ * accepts both. Shared by the player tests that need a real boot.
+ */
+export async function chooseSyntheticCartridge(page) {
+  await page.setInputFiles('[data-input="rom"]', [
+    payload('synthetic.neo', makeNeoCartridge()),
+  ]);
+  await page.setInputFiles('[data-input="bios"]', [
+    payload('neogeo.zip', makeCartridgeBiosZip()),
+  ]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+}
+
+/** Start the windowed player and wait for RUNNING (asserts isolation). */
+export async function bootSyntheticCartridge(page) {
+  await page.locator('[data-action="start-windowed"]').click();
+  await waitForPlayerRunning(page);
 }
 
 /** Dispatch a real drop event with generated File objects on a landing row. */

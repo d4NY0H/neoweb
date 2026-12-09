@@ -579,8 +579,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   scanlinesSwitch.addEventListener('click', () =>
     setScanlines(!showScanlines, true),
   );
+  // Close only on a press that started on the backdrop. The second tap of a
+  // double-tap opens the menu on pointerdown, and its trailing click then hits
+  // the freshly shown backdrop; without this guard that click closed the menu
+  // again immediately.
+  let menuBackdropPressed = false;
+  menu.addEventListener('pointerdown', (event) => {
+    menuBackdropPressed = event.target === menu;
+  });
   menu.addEventListener('click', (event) => {
-    if (event.target === menu) closeMenu();
+    if (event.target === menu && menuBackdropPressed) closeMenu();
+    menuBackdropPressed = false;
   });
   menu.addEventListener('keydown', (event) => {
     // Do not let Enter/Space activate the engine's Enter=Start alias while a
@@ -688,6 +697,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     passive: true,
   });
 
+  // Android fires contextmenu on a long-press; while a finger is held on the
+  // OSD the browser menu must not appear. Scoped to the player so the landing
+  // page keeps text selection, and the keyboard shortcut is a keydown handler,
+  // not a context-menu gesture.
   playerElement.addEventListener('contextmenu', (event) => event.preventDefault());
   playerElement.addEventListener('dragstart', (event) => event.preventDefault());
 
