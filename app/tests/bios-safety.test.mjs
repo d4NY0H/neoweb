@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BIOS_CHECK_UNAVAILABLE_TEXT,
   BIOS_DETAILS_POINTER,
+  BIOS_INSPECT_UNAVAILABLE_TEXT,
   IGNORED_BIOS_NOTE_TEXT,
   biosRowNote,
   biosStatus,
@@ -46,6 +47,14 @@ test('unavailable BIOS check message is exact and stays inline', () => {
   assert.equal(occurrences(bios.text, BIOS_CHECK_UNAVAILABLE_TEXT), 1);
   assert.equal(bios.text.includes(BIOS_DETAILS_POINTER), false);
   assert.equal(bios.details.length, 0);
+});
+
+test('inspect-unavailable BIOS message is exact and stays inline', () => {
+  assert.equal(
+    BIOS_INSPECT_UNAVAILABLE_TEXT,
+    'BIOS check unavailable — the BIOS zip could not be inspected. Choose another zip or reload the page.',
+  );
+  assert.equal(needsBiosDetails(BIOS_INSPECT_UNAVAILABLE_TEXT), false);
 });
 
 test('ignored-duplicate note: empty pick has no note', () => {

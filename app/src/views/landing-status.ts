@@ -20,6 +20,8 @@ export const MAIN_BIOS_MISSING_TEXT = 'main BIOS missing — add the zip it belo
 export const SECOND_BIOS_SUFFIX = ' (second BIOS)';
 export const BIOS_CHECK_UNAVAILABLE_TEXT =
   'BIOS check unavailable — the engine BIOS helper did not load. Reload the page.';
+export const BIOS_INSPECT_UNAVAILABLE_TEXT =
+  'BIOS check unavailable — the BIOS zip could not be inspected. Choose another zip or reload the page.';
 export const IGNORED_BIOS_NOTE_TEXT =
   'ignored — a zip for the same BIOS role is already selected.';
 

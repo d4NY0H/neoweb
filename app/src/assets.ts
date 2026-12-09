@@ -5,6 +5,11 @@
  */
 
 import { isCdSystem, type GeolithSystem } from './engine-types';
+import {
+  CD_MAIN_MEMBERS,
+  classifyBiosMembers,
+  normalizeBiosMemberNames,
+} from './player/bios-members';
 
 export type AssetSlot = 'rom' | 'bios' | 'bios2';
 
@@ -252,25 +257,6 @@ export async function readZipMemberNames(file: File): Promise<string[] | null> {
 /** Zips larger than this are not BIOS sets and are never read into memory. */
 export const MAX_BIOS_ZIP_BYTES = 32 * 1024 * 1024;
 
-const DISC_MEMBER_RE = /\.(cue|iso|chd)$/i;
-const CD_MAIN_MEMBERS = ['front-sp1.bin', 'top-sp1.bin'];
-const IRRMAZE_AUX_MEMBERS = ['236-bios.sp1'];
-/**
- * Cartridge main BIOS members. The set is deliberately broad because trimmed
- * MAME sets keep only some of them; the sfix/sm1 pair is the fallback in
- * `routeBiosFiles`. 000-lo.lo alone is *not* a marker: neogeo.zip, aes.zip and
- * neocdz.zip all carry it.
- */
-const CART_MAIN_RE =
-  /^(sp-.*\.sp1|sp1?[-.].*\.(bin|sp1|rom)|vs-bios\.rom|japan-.*\.bin|neo-epo\.bin|neo-po\.bin|neodebug\.rom|uni-bios_.*\.rom|sp1\.jipan\.1024)$/i;
-
-function memberNames(names: string[] | null): string[] {
-  return (names ?? []).map((n) => {
-    const i = n.lastIndexOf('/');
-    return (i >= 0 ? n.slice(i + 1) : n).toLowerCase();
-  });
-}
-
 type BiosKind = 'front' | 'neocdz' | 'cart' | 'irrmaze' | 'stray';
 
 export interface BiosPair {
@@ -300,27 +286,16 @@ async function biosKind(file: File): Promise<BiosKind> {
   } else if (file.size > MAX_BIOS_ZIP_BYTES) {
     kind = 'stray';
   } else {
-    const names = memberNames(await readZipMemberNames(file));
-    if (names.some((name) => DISC_MEMBER_RE.test(name))) {
-      kind = 'stray';
-    } else if (names.some((name) => CD_MAIN_MEMBERS.includes(name))) {
-      kind = 'front';
-    } else if (names.includes('neocd.bin')) {
-      kind = 'neocdz';
-    } else if (names.some((name) => IRRMAZE_AUX_MEMBERS.includes(name))) {
-      // Before the cartridge markers: a non-merged irrmaze.zip also inherits
-      // sfix/sm1 and other shared ROMs from its parent set.
-      kind = 'irrmaze';
-    } else if (
-      names.some((name) => CART_MAIN_RE.test(name)) ||
-      (names.includes('sfix.sfix') && names.includes('sm1.sm1'))
-    ) {
-      kind = 'cart';
-    } else {
-      // An unreadable or unknown zip: treat it as the main BIOS; on CD systems
-      // the engine member check reports it on the BIOS row.
-      kind = 'cart';
-    }
+    const memberKind = classifyBiosMembers(await readZipMemberNames(file));
+    // An unreadable or unknown zip keeps the old main-BIOS fallback. A
+    // readable unknown zip is now reported on cartridge systems too
+    // (`checkBiosForSystem`), as well as by the CD engine member check.
+    kind =
+      memberKind === 'disc'
+        ? 'stray'
+        : memberKind === 'unknown'
+          ? 'cart'
+          : memberKind;
   }
   biosKindCache.set(file, kind);
   return kind;
@@ -428,7 +403,9 @@ export async function detectSystemForFiles(
   files: SelectedFiles,
   current: GeolithSystem,
 ): Promise<GeolithSystem | null> {
-  const biosNames = files.bios ? memberNames(await readZipMemberNames(files.bios)) : [];
+  const biosNames = files.bios
+    ? normalizeBiosMemberNames(await readZipMemberNames(files.bios))
+    : [];
   const hasNeocdBin = biosNames.includes('neocd.bin');
   const hasFrontTop = biosNames.some((n) => CD_MAIN_MEMBERS.includes(n));
 

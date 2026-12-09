@@ -16,6 +16,7 @@ import {
   formatBytes,
   inspectAsset,
   loadDiscModule,
+  readZipMemberNames,
   type AssetKind,
   type AssetSlot,
 } from '../assets';
@@ -28,9 +29,14 @@ import {
 } from '../engine-types';
 import { enterFullscreen } from '../fullscreen';
 import type { AppState } from '../main';
+import {
+  biosSystemProblem,
+  classifyBiosMembers,
+} from '../player/bios-members';
 import { buildVfsFromFiles } from '../player/cue-vfs';
 import {
   BIOS_CHECK_UNAVAILABLE_TEXT,
+  BIOS_INSPECT_UNAVAILABLE_TEXT,
   NO_FILE_SELECTED_TEXT,
   biosRowNote,
   biosStatus,
@@ -262,6 +268,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     'bios' | 'bios2',
     { text: string; file: File } | null
   > = { bios: null, bios2: null };
+  /** The cartridge BIOS error currently owned by checkBiosForSystem. */
+  let cartBiosError: { text: string; file: File } | null = null;
   /** Classified headers, used to catch e.g. a disc image on a cartridge system. */
   const slotKinds: Record<AssetSlot, AssetKind | null> = {
     rom: null,
@@ -515,9 +523,10 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       slotErrors.bios2 = null;
       inlineErrors.delete('bios');
       inlineErrors.delete('bios2');
-      // A new pick owns its errors now; the CD check starts from scratch.
+      // A new pick owns its errors now; both checks start from scratch.
       cdBiosError.bios = null;
       cdBiosError.bios2 = null;
+      cartBiosError = null;
       slotKinds.bios = null;
       slotKinds.bios2 = null;
       biosNote = note;
@@ -690,6 +699,64 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     renderBiosStatus();
   }
 
+  /** Drop the cartridge-BIOS error only when the check still owns it. */
+  function clearCartBiosError(): void {
+    const owned = cartBiosError;
+    cartBiosError = null;
+    if (
+      owned &&
+      slotErrors.bios === owned.text &&
+      state.files.bios === owned.file
+    ) {
+      slotErrors.bios = null;
+      inlineErrors.delete('bios');
+    }
+  }
+
+  /**
+   * On a cartridge system, reject a BIOS zip that is a CD BIOS, a disc image,
+   * or has no cartridge markers at all. Negative markers only: a trimmed set
+   * with any cartridge entry (or the sfix/sm1 pair) stays valid.
+   */
+  async function checkBiosForSystem(): Promise<void> {
+    if (isCdSystem(state.system)) {
+      // The CD check owns BIOS validation on those systems.
+      clearCartBiosError();
+      return;
+    }
+    const file = state.files.bios;
+    if (!file) {
+      clearCartBiosError();
+      return;
+    }
+    const names = await readZipMemberNames(file);
+    if (names === null) {
+      if (disposed || state.files.bios !== file || isCdSystem(state.system)) {
+        return;
+      }
+      // A genuine inspection error wins; otherwise the row must not go green.
+      if (slotErrors.bios === null) {
+        slotErrors.bios = BIOS_INSPECT_UNAVAILABLE_TEXT;
+        cartBiosError = { text: BIOS_INSPECT_UNAVAILABLE_TEXT, file };
+        inlineErrors.add('bios');
+      }
+      return;
+    }
+    if (disposed || state.files.bios !== file || isCdSystem(state.system)) return;
+    const problem = biosSystemProblem(
+      file.name,
+      classifyBiosMembers(names),
+      false,
+    );
+    if (problem === null) {
+      clearCartBiosError();
+      return;
+    }
+    slotErrors.bios = problem;
+    cartBiosError = { text: problem, file };
+    inlineErrors.add('bios');
+  }
+
   /**
    * Run the post-selection tail (auto-detect, CD BIOS check, status render)
    * while keeping Start blocked. A counter, not a boolean, so overlapping and
@@ -750,6 +817,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       await withValidation(async () => {
         await autoDetectSystem();
         await checkCdBios();
+        await checkBiosForSystem();
         renderBiosStatus();
       });
     });
@@ -762,6 +830,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       await withValidation(async () => {
         await autoDetectSystem();
         await checkCdBios();
+        await checkBiosForSystem();
         renderBiosStatus();
       });
     });
@@ -789,6 +858,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     await withValidation(async () => {
       await autoDetectSystem();
       await checkCdBios();
+      await checkBiosForSystem();
       renderBiosStatus();
     });
     dropSummary.textContent = dropSummaryText(applied, ignored, files);
@@ -825,6 +895,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       if (result === null) return;
       await withValidation(async () => {
         await checkCdBios();
+        await checkBiosForSystem();
         renderBiosStatus();
       });
     });
@@ -849,7 +920,13 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     if (bios || bios2) {
       await selectBiosFiles([bios, bios2].filter((file): file is File => !!file));
     }
-    if (!disposed) await withValidation(() => checkCdBios());
+    if (!disposed) {
+      await withValidation(async () => {
+        await checkCdBios();
+        await checkBiosForSystem();
+        renderBiosStatus();
+      });
+    }
   }
 
   void restoreSelection();
