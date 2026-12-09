@@ -386,6 +386,55 @@ const scriptLoadCache = new Map<string, Promise<void>>();
  */
 const loadedWorkletContexts = new WeakSet<AudioContext>();
 
+/**
+ * A blocked worklet (embedded/restricted browser) never settles `addModule`;
+ * fail fast with a clear error instead of hanging on "Loading engine…".
+ * The value is duplicated in the app's ring helper: the two packages build
+ * independently.
+ */
+const WORKLET_ADD_MODULE_TIMEOUT_MS = 6000;
+
+const WORKLET_TIMEOUT_MESSAGE =
+  'Audio could not start: the browser did not load the audio worklet within 6 s.';
+
+class WorkletModuleTimeoutError extends Error {
+  constructor(message: string = WORKLET_TIMEOUT_MESSAGE) {
+    super(message);
+    this.name = 'WorkletModuleTimeoutError';
+  }
+}
+
+/**
+ * Resolve/reject like `load`, but reject with a timeout error after the fixed
+ * 6 s budget. A load that settles after the timeout is swallowed so it cannot
+ * become an unhandled rejection.
+ */
+function raceWorkletModuleLoad(load: Promise<unknown>): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      load.catch(() => {});
+      reject(new WorkletModuleTimeoutError());
+    }, WORKLET_ADD_MODULE_TIMEOUT_MS);
+    load.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** True in a dedicated worker (no DOM); the SDK then uses ES module import. */
 const isWorkerScope = typeof document === 'undefined';
 
@@ -919,9 +968,20 @@ export async function load(
     const workletUrl = URL.createObjectURL(
       new Blob([WORKLET_SOURCE], { type: 'application/javascript' }),
     );
-    await audioCtx.audioWorklet.addModule(workletUrl);
-    URL.revokeObjectURL(workletUrl);
-    loadedWorkletContexts.add(audioCtx);
+    try {
+      await raceWorkletModuleLoad(audioCtx.audioWorklet.addModule(workletUrl));
+      loadedWorkletContexts.add(audioCtx);
+    } catch (error) {
+      if (error instanceof WorkletModuleTimeoutError) {
+        // close() can wait on the still-pending module, so never await it here.
+        void audioCtx.close().catch(() => {});
+      } else {
+        await audioCtx.close();
+      }
+      throw error;
+    } finally {
+      URL.revokeObjectURL(workletUrl);
+    }
   }
 
   const sink = new AudioWorkletNode(audioCtx, 'geolith-sink', {

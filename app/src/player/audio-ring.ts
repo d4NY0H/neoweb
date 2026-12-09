@@ -14,6 +14,11 @@
  * uses plain JS numbers, which do not wrap at 32 bits.
  */
 
+import {
+  raceWorkletModuleLoad,
+  WorkletModuleTimeoutError,
+} from './worklet-timeout';
+
 const CONTROL_WORDS = 4;
 const CONTROL_BYTES = CONTROL_WORDS * 4;
 
@@ -127,10 +132,15 @@ export async function startRingAudio(
       new Blob([RING_WORKLET_SOURCE], { type: 'application/javascript' }),
     );
     try {
-      await context.audioWorklet.addModule(url);
+      await raceWorkletModuleLoad(context.audioWorklet.addModule(url));
       loadedWorkletContexts.add(context);
     } catch (error) {
-      await context.close();
+      if (error instanceof WorkletModuleTimeoutError) {
+        // close() can wait on the still-pending module, so never await it here.
+        void context.close().catch(() => {});
+      } else {
+        await context.close();
+      }
       throw error;
     } finally {
       URL.revokeObjectURL(url);
