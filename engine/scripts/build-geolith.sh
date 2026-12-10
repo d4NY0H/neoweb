@@ -19,6 +19,7 @@ OUT_DIR="${PROJECT_DIR}/dist/geolith"
 
 GEOLITH_REPO="${GEOLITH_REPO:-https://gitlab.com/jgemu/geolith.git}"
 # Geolith 0.5.1 (2026-11-28): CD asset ingestion + geo_vfs layer
+GEOLITH_VERSION="0.5.1"
 GEOLITH_REF="${GEOLITH_REF:-5854fb2d8acc1f0220472ff4ddf6174c329a0b5e}"
 
 # libchdr (rtissera fork): BSD-3-Clause, provides chd_open_core_file() which

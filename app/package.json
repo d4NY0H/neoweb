@@ -2,6 +2,7 @@
   "name": "@neoweb/app",
   "private": true,
   "version": "0.0.0",
+  "comment": "Not the app version: the neoweb version is the root package.json version (mirrored in app/src/version.ts).",
   "type": "module",
   "description": "neoweb — Neo Geo AES/MVS/CD emulator in the browser (app shell)",
   "scripts": {

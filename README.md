@@ -1,8 +1,8 @@
 # neoweb
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
-and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) core
-compiled to WebAssembly.
+and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
+core compiled to WebAssembly. Current release: **neoweb v0.1.0**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 

@@ -30,6 +30,7 @@ import {
 } from '../engine-types';
 import { enterFullscreen } from '../fullscreen';
 import type { AppState } from '../main';
+import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import {
   biosSystemProblem,
   classifyBiosMembers,
@@ -168,7 +169,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         <p class="legal">
           Powered by the
           <a href="https://gitlab.com/jgemu/geolith" target="_blank" rel="noopener">Geolith</a>
-          core · <a href="./licenses.txt" target="_blank" rel="noopener">Licenses</a>
+          ${escapeHtml(GEOLITH_VERSION)} core · neoweb v${escapeHtml(APP_VERSION)} ·
+          <a href="./licenses.txt" target="_blank" rel="noopener">Licenses</a>
         </p>
         <div class="cta-row">
           <button type="button" class="btn btn-primary btn-lg" data-action="start-fullscreen">

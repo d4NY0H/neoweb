@@ -34,6 +34,7 @@ import {
   waitForStatus,
   watchConsole,
 } from './helpers.mjs';
+import { APP_VERSION, GEOLITH_VERSION } from '../../src/version.ts';
 
 let browser;
 let context;
@@ -86,6 +87,23 @@ async function activeElementMatches(selector) {
     return !!active && active.matches(selector);
   }, selector);
 }
+
+test('the legal line shows the core and app versions', async () => {
+  const legal = page.locator('.hero .legal').first();
+  const text = ((await legal.textContent()) ?? '').replace(/\s+/g, ' ').trim();
+
+  assert.equal(
+    text,
+    `Powered by the Geolith ${GEOLITH_VERSION} core · neoweb v${APP_VERSION} · Licenses`,
+  );
+  assert.equal(
+    await legal
+      .locator('a[href="https://gitlab.com/jgemu/geolith"]')
+      .count(),
+    1,
+  );
+  assert.equal(await legal.locator('a[href="./licenses.txt"]').count(), 1);
+});
 
 test('Start with no files marks the ROM row and asks for both files', async () => {
   await startWindowed();
