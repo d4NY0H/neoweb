@@ -23,6 +23,8 @@ never uploaded. Only use dumps you are allowed to use.
 - **Your files stay yours.** Everything runs on your device: no upload, no
   account, no ads, no tracking scripts.
 - **Saves are kept.** Memory card and backup RAM are stored in your browser.
+- **Quick save states.** Save and load one state per game from the in-game
+  menu; it stays in your browser.
 - **Accurate core.** Emulation by [Geolith](https://gitlab.com/jgemu/geolith).
 
 ## Low latency by design
@@ -82,7 +84,8 @@ hidden, a double-tap on the picture opens the menu. On MVS and Universe BIOS
 hardware the touch **Select** button sends Select and inserts a credit, like the
 arcade Select/Coin button; on AES and the CD systems it sends Select only. The
 menu also resets the console (NVRAM, cartridge SRAM, memory card and CD saves are
-kept).
+kept). The menu's **Save state** / **Load state** entries keep one quick state
+per game (five games at most, oldest evicted).
 
 ## Browsers
 

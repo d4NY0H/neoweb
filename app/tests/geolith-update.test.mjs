@@ -24,6 +24,19 @@ const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../..',
 );
+
+// The public export ships app/ and engine/ but not tools/ or docs/, so this
+// suite skips with a reason there instead of failing on the missing scripts.
+const fixturesPresent =
+  fs.existsSync(path.join(repoRoot, 'tools/geolith-status.sh')) &&
+  fs.existsSync(path.join(repoRoot, 'docs/DEVELOPMENT.md'));
+const skip = fixturesPresent
+  ? false
+  : 'private tooling is not part of this checkout (tools/ and docs/ are not exported)';
+
+/** `test` that reports a clear skip when the private tooling is absent. */
+const toolsTest = (name, fn) => test(name, { skip }, fn);
+
 const PINS = [
   'engine/scripts/build-geolith.sh',
   'app/src/version.ts',
@@ -230,7 +243,7 @@ function stubNpm() {
 
 // --- status -----------------------------------------------------------------
 
-test('status exits 0 when the pin is the latest release and nothing is unreleased', () => {
+toolsTest('status exits 0 when the pin is the latest release and nothing is unreleased', () => {
   const upstream = createUpstream(['1.0.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -245,7 +258,7 @@ test('status exits 0 when the pin is the latest release and nothing is unrelease
   assert.match(result.stdout, /exit code 0/);
 });
 
-test('status exits 3 when a newer release exists and counts pin..latest', () => {
+toolsTest('status exits 3 when a newer release exists and counts pin..latest', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -258,7 +271,7 @@ test('status exits 3 when a newer release exists and counts pin..latest', () => 
   assert.match(result.stdout, /a newer release exists \(1\.1\.0\)/);
 });
 
-test('status exits 4 for unreleased commits after the latest release', () => {
+toolsTest('status exits 4 for unreleased commits after the latest release', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 2 });
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -270,7 +283,7 @@ test('status exits 4 for unreleased commits after the latest release', () => {
   assert.match(result.stdout, /informational, stay pinned/);
 });
 
-test('status warns when the pin is not an exact release tag', () => {
+toolsTest('status warns when the pin is not an exact release tag', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 1 });
   const repo = createWorkingRepo(upstream, {
     version: '1.0.0',
@@ -285,7 +298,7 @@ test('status warns when the pin is not an exact release tag', () => {
   assert.match(result.stderr, /not an exact release tag/);
 });
 
-test('status exits 2 for an unresolvable repo and for usage errors', () => {
+toolsTest('status exits 2 for an unresolvable repo and for usage errors', () => {
   const upstream = createUpstream(['1.0.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -304,7 +317,7 @@ test('status exits 2 for an unresolvable repo and for usage errors', () => {
   assert.match(badUsage.stderr, /unknown option/);
 });
 
-test('status exits 2 when the cached default branch ref is missing', () => {
+toolsTest('status exits 2 when the cached default branch ref is missing', () => {
   const upstream = createUpstream(['1.0.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const cache = createCache();
@@ -320,7 +333,7 @@ test('status exits 2 when the cached default branch ref is missing', () => {
   assert.match(result.stderr, /default branch/);
 });
 
-test('status exits 2 with a stale marker when the fetch fails', () => {
+toolsTest('status exits 2 with a stale marker when the fetch fails', () => {
   const upstream = createUpstream(['1.0.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const cache = createCache();
@@ -344,7 +357,7 @@ test('status exits 2 with a stale marker when the fetch fails', () => {
   assert.match(offline.stdout, /status: offline/);
 });
 
-test('status warns when GEOLITH_REPO differs from the cache origin', () => {
+toolsTest('status warns when GEOLITH_REPO differs from the cache origin', () => {
   const first = createUpstream(['1.0.0']);
   const second = createUpstream(['1.0.0']);
   const repo = createWorkingRepo(first, pin(first, '1.0.0'));
@@ -362,7 +375,7 @@ test('status warns when GEOLITH_REPO differs from the cache origin', () => {
 
 // --- update ----------------------------------------------------------------
 
-test('update dry run changes no bytes', () => {
+toolsTest('update dry run changes no bytes', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const before = hashPins(repo);
@@ -386,7 +399,7 @@ test('update dry run changes no bytes', () => {
   assert.doesNotMatch(result.stdout, /REHEARSAL ONLY/);
 });
 
-test('update refuses a dirty tracked tree before promising a rebuild', () => {
+toolsTest('update refuses a dirty tracked tree before promising a rebuild', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.1.0'));
   // The pin already matches, so without the reordered guard the no-op branch
@@ -412,7 +425,7 @@ test('update refuses a dirty tracked tree before promising a rebuild', () => {
   assert.equal(fs.existsSync(stub.log), false);
 });
 
-test('update accepts a v-prefixed tag', () => {
+toolsTest('update accepts a v-prefixed tag', () => {
   const upstream = createUpstream(['1.0.0', 'v1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -428,7 +441,7 @@ test('update accepts a v-prefixed tag', () => {
   assert.match(result.stdout, /1\.1\.0 \(v1\.1\.0\)/);
 });
 
-test('update accepts a v-prefixed --tag when upstream tags are unprefixed', () => {
+toolsTest('update accepts a v-prefixed --tag when upstream tags are unprefixed', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -444,7 +457,7 @@ test('update accepts a v-prefixed --tag when upstream tags are unprefixed', () =
   assert.match(result.stdout, /1\.0\.0 -> 1\.1\.0 \(1\.1\.0\)/);
 });
 
-test('update refuses a dirty tracked tree on --apply', () => {
+toolsTest('update refuses a dirty tracked tree on --apply', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   fs.appendFileSync(path.join(repo, 'README.md'), '\nlocal edit\n');
@@ -462,7 +475,7 @@ test('update refuses a dirty tracked tree on --apply', () => {
   assert.match(fs.readFileSync(path.join(repo, PINS[0]), 'utf8'), /GEOLITH_VERSION="1\.0\.0"/);
 });
 
-test('update rejects --build without --apply', () => {
+toolsTest('update rejects --build without --apply', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -478,7 +491,7 @@ test('update rejects --build without --apply', () => {
   assert.match(result.stderr, /--build requires --apply/);
 });
 
-test('update refuses an unreleased ref unless allowed, then warns', () => {
+toolsTest('update refuses an unreleased ref unless allowed, then warns', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 1 });
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -507,7 +520,7 @@ test('update refuses an unreleased ref unless allowed, then warns', () => {
   assert.equal(hashPins(repo), before);
 });
 
-test('update --apply on an unreleased ref prints the rehearsal warning and does not commit', () => {
+toolsTest('update --apply on an unreleased ref prints the rehearsal warning and does not commit', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 1 });
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const head = git(repo, 'rev-parse', 'HEAD');
@@ -541,7 +554,7 @@ test('update --apply on an unreleased ref prints the rehearsal warning and does 
   );
 });
 
-test('untagged --apply --build ends with the rehearsal block and no commit advice', () => {
+toolsTest('untagged --apply --build ends with the rehearsal block and no commit advice', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 1 });
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const stub = stubNpm();
@@ -567,7 +580,7 @@ test('untagged --apply --build ends with the rehearsal block and no commit advic
   ]);
 });
 
-test('untagged --apply --build on an already pinned ref rebuilds and ends with the rehearsal block', () => {
+toolsTest('untagged --apply --build on an already pinned ref rebuilds and ends with the rehearsal block', () => {
   const upstream = createUpstream(['1.0.0'], { unreleased: 1 });
   const repo = createWorkingRepo(upstream, {
     version: '1.0.0',
@@ -598,7 +611,7 @@ test('untagged --apply --build on an already pinned ref rebuilds and ends with t
   ]);
 });
 
-test('update --apply rewrites every pin copy and is idempotent', () => {
+toolsTest('update --apply rewrites every pin copy and is idempotent', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
 
@@ -664,7 +677,7 @@ test('update --apply rewrites every pin copy and is idempotent', () => {
   assert.equal(hashPins(repo), afterFirst);
 });
 
-test('update preserves the build script mode and restores after a failed build', () => {
+toolsTest('update preserves the build script mode and restores after a failed build', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
   const buildPath = path.join(repo, PINS[0]);
@@ -706,7 +719,7 @@ test('update preserves the build script mode and restores after a failed build',
   ]);
 });
 
-test('update --apply --build runs the build even when the pin already matches', () => {
+toolsTest('update --apply --build runs the build even when the pin already matches', () => {
   const upstream = createUpstream(['1.0.0', '1.1.0']);
   const repo = createWorkingRepo(upstream, pin(upstream, '1.1.0'));
   const before = hashPins(repo);
@@ -732,7 +745,7 @@ test('update --apply --build runs the build even when the pin already matches', 
 
 // --- build script drift guard ----------------------------------------------
 
-test('build script maps the checkout paths out of __FILE__', () => {
+toolsTest('build script maps the checkout paths out of __FILE__', () => {
   // The wasm embeds __FILE__ through libchdr's dr_flac.h, so both trees must be
   // remapped or builds at different paths stop hashing identically.
   const build = fs.readFileSync(path.join(repoRoot, PINS[0]), 'utf8');
@@ -746,7 +759,7 @@ test('build script maps the checkout paths out of __FILE__', () => {
   );
 });
 
-test('shipped wasm embeds no absolute checkout path', () => {
+toolsTest('shipped wasm embeds no absolute checkout path', () => {
   // Guards the shipped artifact, not just the build script: a dropped or
   // ineffective flag would put the build root back into the binary.
   const wasm = fs.readFileSync(

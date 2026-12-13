@@ -13,7 +13,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { APP_VERSION, GEOLITH_VERSION } from '../src/version.ts';
 
@@ -25,10 +25,11 @@ const buildScript = readFileSync(
   'utf8',
 );
 const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
-const development = readFileSync(
-  new URL('../../docs/DEVELOPMENT.md', import.meta.url),
-  'utf8',
-);
+// docs/ is not part of the public export; the pin-table test skips there.
+const developmentPath = new URL('../../docs/DEVELOPMENT.md', import.meta.url);
+const development = existsSync(developmentPath)
+  ? readFileSync(developmentPath, 'utf8')
+  : null;
 
 function field(source, pattern, description) {
   const match = source.match(pattern);
@@ -99,7 +100,10 @@ test('the README displays the same app and core versions', () => {
   );
 });
 
-test('the DEVELOPMENT pin table agrees with the build script', () => {
+test(
+  'the DEVELOPMENT pin table agrees with the build script',
+  { skip: development === null ? 'docs/ is not part of the public export' : false },
+  () => {
   // Fourth tracked copy of the core pin; tools/update-geolith.sh rewrites it
   // together with the build script, version.ts and README.
   const row = development.match(
