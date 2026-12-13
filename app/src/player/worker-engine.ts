@@ -57,7 +57,13 @@ type OutMessage =
   | { type: 'error'; message: string }
   | { type: 'exited' }
   | { type: 'resume-audio' }
-  | { type: 'stats'; id: number; stats: Record<string, unknown> | null };
+  | { type: 'stats'; id: number; stats: Record<string, unknown> | null }
+  | { type: 'state-saved'; id: number; data: Uint8Array }
+  | { type: 'state-loaded'; id: number }
+  | { type: 'state-error'; id: number; message: string };
+
+/** How long a save/load may wait for the worker before it fails loudly. */
+const STATE_REQUEST_TIMEOUT_MS = 15000;
 
 /** All APIs needed for the worker path must be present. */
 export function canUseWorker(): boolean {
@@ -98,11 +104,22 @@ export class WorkerEngine implements GeolithEngine {
   private running = false;
   private paused = false;
   private destroyed = false;
+  /** Why state calls must fail at once (worker crash or destroy), else null. */
+  private deadReason: string | null = null;
   private readonly heldKeys = new Set<string>();
   private statsId = 0;
   private readonly statsWaiters = new Map<
     number,
     (stats: Record<string, unknown> | null) => void
+  >();
+  private stateId = 0;
+  private readonly stateWaiters = new Map<
+    number,
+    {
+      resolve: (bytes: Uint8Array) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
 
   constructor(
@@ -262,12 +279,52 @@ export class WorkerEngine implements GeolithEngine {
     this.worker.postMessage({ type: 'gamepad', masks, sys });
   }
 
+  /**
+   * Ask the worker for a state. Rejects when the game is not running: a saved
+   * state of a never-started core is empty and must not reach storage.
+   */
   saveState(): Promise<Uint8Array> {
-    return Promise.reject(new Error('neoweb: save states are not wired in worker mode yet'));
+    const unavailable = this.stateUnavailable('save');
+    if (unavailable) return Promise.reject(unavailable);
+    const id = ++this.stateId;
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.stateWaiters.set(id, {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          if (this.stateWaiters.delete(id)) {
+            reject(new Error('neoweb: save state request timed out'));
+          }
+        }, STATE_REQUEST_TIMEOUT_MS),
+      });
+      this.worker.postMessage({ type: 'state-save', id });
+    });
   }
 
-  loadState(): Promise<void> {
-    return Promise.reject(new Error('neoweb: save states are not wired in worker mode yet'));
+  /**
+   * Send a state back to the worker. The caller's `data` is copied and the
+   * copy transferred, so the IndexedDB record stays intact for a retry.
+   */
+  loadState(data: Uint8Array): Promise<void> {
+    const unavailable = this.stateUnavailable('load');
+    if (unavailable) return Promise.reject(unavailable);
+    const id = ++this.stateId;
+    const copy = data.slice();
+    return new Promise<void>((resolve, reject) => {
+      this.stateWaiters.set(id, {
+        resolve: () => resolve(),
+        reject,
+        timer: setTimeout(() => {
+          if (this.stateWaiters.delete(id)) {
+            reject(new Error('neoweb: load state request timed out'));
+          }
+        }, STATE_REQUEST_TIMEOUT_MS),
+      });
+      this.worker.postMessage(
+        { type: 'state-load', id, data: copy },
+        [copy.buffer as ArrayBuffer],
+      );
+    });
   }
 
   screenshot(): Promise<Blob> {
@@ -277,6 +334,8 @@ export class WorkerEngine implements GeolithEngine {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.deadReason = 'neoweb: the emulator worker stopped';
+    this.failStateWaiters(this.deadReason);
     if (this.frameRaf) {
       cancelAnimationFrame(this.frameRaf);
       this.frameRaf = 0;
@@ -359,6 +418,33 @@ export class WorkerEngine implements GeolithEngine {
         }
         return;
       }
+      case 'state-saved': {
+        const waiter = this.stateWaiters.get(message.id);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.stateWaiters.delete(message.id);
+          waiter.resolve(message.data);
+        }
+        return;
+      }
+      case 'state-loaded': {
+        const waiter = this.stateWaiters.get(message.id);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.stateWaiters.delete(message.id);
+          waiter.resolve(new Uint8Array(0));
+        }
+        return;
+      }
+      case 'state-error': {
+        const waiter = this.stateWaiters.get(message.id);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.stateWaiters.delete(message.id);
+          waiter.reject(new Error(message.message));
+        }
+        return;
+      }
       case 'exited':
         return;
       default:
@@ -368,13 +454,37 @@ export class WorkerEngine implements GeolithEngine {
 
   private onWorkerError = (event: ErrorEvent): void => {
     const error = new Error(event.message || 'emulator worker crashed');
+    // The worker is gone for good: fail state calls immediately instead of
+    // letting them sit until the timeout.
+    this.deadReason = 'neoweb: the emulator worker crashed';
     this.rejectLoaded(error);
+    this.failStateWaiters(this.deadReason);
     this.onError(error);
   };
 
   private onWorkerMessageError = (): void => {
-    this.onError(new Error('emulator worker sent an uncloneable message'));
+    const message = 'emulator worker sent an uncloneable message';
+    this.failStateWaiters(`neoweb: the ${message}`);
+    this.onError(new Error(message));
   };
+
+  /** Immediate failure for a save/load on a stopped or crashed worker. */
+  private stateUnavailable(action: 'save' | 'load'): Error | null {
+    if (this.deadReason) return new Error(this.deadReason);
+    if (!this.running) {
+      return new Error(`neoweb: ${action} state needs a running game`);
+    }
+    return null;
+  }
+
+  /** Fail every pending save/load with one reason (destroy, crash, timeout). */
+  private failStateWaiters(message: string): void {
+    for (const waiter of this.stateWaiters.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(message));
+    }
+    this.stateWaiters.clear();
+  }
 
   private syncAudioState = (): void => {
     this.worker.postMessage({

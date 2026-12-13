@@ -1,0 +1,289 @@
+/**
+ * IndexedDB adapter for quick saves (DOM-only; the rules live in
+ * `save-state.ts`).
+ *
+ * Two stores per database: `states` holds the bytes and `meta` the fields the
+ * menu needs, so opening the menu never deserialises a multi-megabyte disc
+ * state. States are hundreds of KB for a cartridge (222,757 bytes measured for
+ * turfmast) and the core's disc constant is ~7.8 MB, so IndexedDB is the only
+ * local option; localStorage is far too small. Every failure is a
+ * `StateStoreError` with a code the player maps to a toast, so a browser that
+ * blocks storage (private mode, iOS eviction) degrades to a message instead of
+ * an unhandled rejection.
+ */
+
+import {
+  MAX_SAVED_GAMES,
+  STATE_DB_NAME,
+  STATE_DB_VERSION,
+  STATE_META_STORE_NAME,
+  STATE_STORE_NAME,
+  evictionVictims,
+  isSaveStateMeta,
+  isSaveStateRecord,
+  type SaveStateMeta,
+  type SaveStateRecord,
+  type StateStoreErrorCode,
+} from './save-state';
+
+/** Index on the metadata store, used to order records by `savedAt`. */
+const SAVED_AT_INDEX = 'savedAt';
+
+export class StateStoreError extends Error {
+  readonly code: StateStoreErrorCode;
+
+  constructor(code: StateStoreErrorCode, message: string, cause?: unknown) {
+    super(message);
+    this.name = 'StateStoreError';
+    this.code = code;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
+/** Map any failure from this module (or an unexpected one) to a toast code. */
+export function stateStoreErrorCode(error: unknown): StateStoreErrorCode {
+  return error instanceof StateStoreError ? error.code : 'read';
+}
+
+function storageError(
+  code: StateStoreErrorCode,
+  detail: string,
+  cause?: unknown,
+): StateStoreError {
+  return new StateStoreError(code, `neoweb: ${detail}`, cause);
+}
+
+function failReason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** IndexedDB reports a full disk as QuotaExceededError (code 22). */
+function requestError(
+  error: DOMException | null,
+  fallback: 'read' | 'write',
+): StateStoreError {
+  if (error?.name === 'QuotaExceededError') {
+    return storageError('quota', 'not enough storage for the save state', error);
+  }
+  return storageError(
+    fallback,
+    `save-state ${fallback} failed: ${error?.message ?? 'unknown error'}`,
+    error,
+  );
+}
+
+function runRequest<T>(request: IDBRequest<T>, code: 'read' | 'write'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(requestError(request.error, code));
+  });
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(STATE_DB_NAME, STATE_DB_VERSION);
+    } catch (error) {
+      reject(storageError('unavailable', `IndexedDB is blocked (${failReason(error)})`, error));
+      return;
+    }
+    // Create whatever is missing: a fresh database gets both stores, and a
+    // legacy v1 database (states only) gains the metadata store in place.
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const upgrade = request.transaction;
+      if (!db.objectStoreNames.contains(STATE_STORE_NAME)) {
+        db.createObjectStore(STATE_STORE_NAME, { keyPath: 'fingerprint' });
+      }
+      const meta = db.objectStoreNames.contains(STATE_META_STORE_NAME)
+        ? upgrade?.objectStore(STATE_META_STORE_NAME)
+        : db.createObjectStore(STATE_META_STORE_NAME, {
+            keyPath: 'fingerprint',
+          });
+      if (meta && !meta.indexNames.contains(SAVED_AT_INDEX)) {
+        meta.createIndex(SAVED_AT_INDEX, 'savedAt');
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(storageError('unavailable', `could not open ${STATE_DB_NAME}`, request.error));
+    // Another tab holding an older connection would otherwise hang the open.
+    request.onblocked = () =>
+      reject(storageError('unavailable', `${STATE_DB_NAME} is blocked by another tab`));
+  });
+}
+
+export class StateStore {
+  private constructor(private readonly db: IDBDatabase) {}
+
+  /**
+   * Open (or create) the database. `onInvalidate` runs when another tab
+   * upgrades or the connection closes, so the caller can drop its cached
+   * store instead of using a dead one. Persistence is requested best-effort.
+   */
+  static async open(onInvalidate?: () => void): Promise<StateStore> {
+    const db = await openDatabase();
+    const invalidate = (): void => {
+      try {
+        onInvalidate?.();
+      } catch {
+        // a broken callback must not take the store down
+      }
+    };
+    db.onversionchange = () => {
+      db.close();
+      invalidate();
+    };
+    db.onclose = invalidate;
+    try {
+      // Browsers may evict site data under pressure (notably iOS). Persistence
+      // is a hint, not a guarantee; the save itself never waits on it.
+      await navigator.storage?.persist?.();
+    } catch {
+      // ignore: the store still works for this session
+    }
+    return new StateStore(db);
+  }
+
+  /** One transaction; a closed/blocked database becomes a typed error. */
+  private transaction(stores: string[], mode: IDBTransactionMode): IDBTransaction {
+    try {
+      return this.db.transaction(stores, mode);
+    } catch (error) {
+      throw storageError(
+        mode === 'readwrite' ? 'write' : 'read',
+        `save-state database is not usable: ${failReason(error)}`,
+        error,
+      );
+    }
+  }
+
+  /** Metadata only: no state bytes, so this is cheap on every menu open. */
+  async getMeta(fingerprint: string): Promise<SaveStateMeta | null> {
+    const store = this.transaction([STATE_META_STORE_NAME], 'readonly').objectStore(
+      STATE_META_STORE_NAME,
+    );
+    const value: unknown = await runRequest(store.get(fingerprint), 'read');
+    if (!isSaveStateMeta(value)) {
+      // A record written by a future shape must not break the menu: treat it
+      // as absent and let the next save overwrite it.
+      return null;
+    }
+    return value;
+  }
+
+  /** The bytes, fetched only when the user actually loads. */
+  async getRecord(fingerprint: string): Promise<SaveStateRecord | null> {
+    const store = this.transaction([STATE_STORE_NAME], 'readonly').objectStore(
+      STATE_STORE_NAME,
+    );
+    const value: unknown = await runRequest(store.get(fingerprint), 'read');
+    return isSaveStateRecord(value) ? value : null;
+  }
+
+  /**
+   * Write metadata and bytes, evicting the oldest games beyond the cap, all in
+   * one transaction. Resolves on commit, so "State saved" cannot appear for a
+   * record the database did not keep; a failed eviction aborts the save too.
+   */
+  put(record: SaveStateRecord): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let transaction: IDBTransaction;
+      try {
+        transaction = this.transaction(
+          [STATE_STORE_NAME, STATE_META_STORE_NAME],
+          'readwrite',
+        );
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      const fail = (error: unknown): StateStoreError =>
+        error instanceof StateStoreError
+          ? error
+          : storageError('write', `could not store the save state: ${failReason(error)}`, error);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(requestError(transaction.error, 'write'));
+      transaction.onabort = () => reject(requestError(transaction.error, 'write'));
+
+      const records = transaction.objectStore(STATE_STORE_NAME);
+      const metas = transaction.objectStore(STATE_META_STORE_NAME);
+      const meta: SaveStateMeta = {
+        fingerprint: record.fingerprint,
+        label: record.label,
+        system: record.system,
+        coreVersion: record.coreVersion,
+        appVersion: record.appVersion,
+        savedAt: record.savedAt,
+      };
+      let cursor: IDBRequest<IDBCursor | null>;
+      try {
+        records.put(record);
+        metas.put(meta);
+        cursor = metas.index(SAVED_AT_INDEX).openKeyCursor();
+      } catch (error) {
+        try {
+          transaction.abort();
+        } catch {
+          // already aborting
+        }
+        reject(fail(error));
+        return;
+      }
+
+      // The cursor is ordered by savedAt ascending and includes the record just
+      // written. Delete the oldest others inside the same transaction: either
+      // the new save and the evictions commit, or nothing does.
+      const keys: string[] = [];
+      cursor.onsuccess = () => {
+        const result = cursor.result;
+        if (result) {
+          keys.push(String(result.primaryKey));
+          result.continue();
+          return;
+        }
+        const victims = evictionVictims(
+          keys.map((fingerprint, index) => ({ fingerprint, savedAt: index })),
+          record.fingerprint,
+          MAX_SAVED_GAMES,
+        );
+        for (const victim of victims) {
+          records.delete(victim);
+          metas.delete(victim);
+        }
+      };
+      cursor.onerror = () => {
+        try {
+          transaction.abort();
+        } catch {
+          // already aborting
+        }
+      };
+    });
+  }
+
+  async remove(fingerprint: string): Promise<void> {
+    const transaction = this.transaction(
+      [STATE_STORE_NAME, STATE_META_STORE_NAME],
+      'readwrite',
+    );
+    transaction.objectStore(STATE_STORE_NAME).delete(fingerprint);
+    transaction.objectStore(STATE_META_STORE_NAME).delete(fingerprint);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(requestError(transaction.error, 'write'));
+      transaction.onabort = () => reject(requestError(transaction.error, 'write'));
+    });
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+export async function openStateStore(
+  onInvalidate?: () => void,
+): Promise<StateStore> {
+  return StateStore.open(onInvalidate);
+}

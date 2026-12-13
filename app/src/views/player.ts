@@ -36,7 +36,25 @@ import { GamepadPoller } from '../player/gamepad';
 import { EngineInput } from '../player/input';
 import { buildVfsFromFiles, type DiscVfs } from '../player/cue-vfs';
 import { scanlineLayout } from '../player/scanline-layout';
+import { gameContentDigest } from '../player/game-digest';
+import {
+  NO_SAVE_HINT,
+  checkCompatibility,
+  fingerprint,
+  loadStateHint,
+  saveLabel,
+  stateStorageMessage,
+  type SaveStateFile,
+  type SaveStateMeta,
+} from '../player/save-state';
+import {
+  StateStore,
+  StateStoreError,
+  openStateStore,
+  stateStoreErrorCode,
+} from '../player/state-store';
 import { canUseWorker, createWorkerEngine } from '../player/worker-engine';
+import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import { mountOsd, type OsdHandle } from './osd';
 
 /** OSD visibility override (on/off), persisted per browser. */
@@ -51,10 +69,6 @@ const FORCE_MAIN_ENGINE =
   new URLSearchParams(location.search).get('engine') === 'main';
 
 type OverlayMode = 'loading' | 'error' | 'hidden';
-
-function displayName(fileName: string): string {
-  return fileName.replace(/\.(neo|cue|chd)$/i, '').replace(/[-_]/g, ' ') || 'Unknown game';
-}
 
 function readStored(key: string): string | null {
   try {
@@ -73,7 +87,7 @@ function writeStored(key: string, value: string): void {
 }
 
 export function renderPlayer(root: HTMLElement, state: AppState): () => void {
-  const gameName = displayName(state.files.rom?.name ?? '');
+  const gameName = saveLabel(state.files.rom?.name ?? '');
 
   root.innerHTML = `
     <section class="nw-player" data-player tabindex="-1">
@@ -129,6 +143,11 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             <h3 class="nw-menu__section-title" id="nw-menu-session">Session</h3>
             <button type="button" class="nw-menu__action nw-menu__action--primary" data-menu-action="resume">Resume</button>
             <div class="nw-menu__row">
+              <button type="button" class="nw-menu__action" data-menu-action="state-save" disabled>Save state</button>
+              <button type="button" class="nw-menu__action" data-menu-action="state-load" disabled aria-describedby="nw-state-hint">Load state</button>
+            </div>
+            <p class="nw-menu__hint nw-menu__hint--state" id="nw-state-hint" data-state-hint hidden></p>
+            <div class="nw-menu__row">
               <button type="button" class="nw-menu__action" data-menu-action="fullscreen">Fullscreen</button>
               <button type="button" class="nw-menu__action" data-menu-action="reset">Reset console</button>
             </div>
@@ -165,6 +184,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const menuFullscreenAction = query<HTMLButtonElement>(
     '[data-menu-action="fullscreen"]',
   );
+  const saveStateAction = query<HTMLButtonElement>('[data-menu-action="state-save"]');
+  const loadStateAction = query<HTMLButtonElement>('[data-menu-action="state-load"]');
+  const stateHint = query<HTMLParagraphElement>('[data-state-hint]');
   const fpsSwitch = query<HTMLButtonElement>('[data-switch="fps"]');
   const controlsSwitch = query<HTMLButtonElement>('[data-switch="controls"]');
   const scanlinesSwitch = query<HTMLButtonElement>('[data-switch="scanlines"]');
@@ -194,6 +216,13 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let engineMode: 'worker' | 'main' = 'main';
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let previousFocus: HTMLElement | null = null;
+  /** An IndexedDB call is in flight; both state buttons stay disabled. */
+  let stateBusy = false;
+  /** The current game has a record this core can load. */
+  let loadStateReady = false;
+  let stateStorePromise: Promise<StateStore> | null = null;
+  /** Set once at boot from file metadata plus a bounded content sample. */
+  let gameFingerprint: string | null = null;
 
   const poller = new GamepadPoller(
     {
@@ -383,11 +412,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     playerElement.classList.add('is-menu-open');
     osd?.setMenuOpen(true);
     updateMenuState();
+    // The record can appear or expire while the menu is closed; ask every time
+    // it opens so Load is never stale.
+    void refreshStateAvailability();
     menu.querySelector<HTMLElement>('[data-menu-action="resume"]')?.focus();
   }
 
   function closeMenu(): void {
     if (!menuOpen) return;
+    // A second Enter must not resume the game while a save/load is in flight;
+    // the menu stays open until the request settles.
+    if (stateBusy) return;
     menuOpen = false;
     menu.hidden = true;
     playerElement.classList.remove('is-menu-open');
@@ -414,6 +449,171 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     input.releaseAll();
     engine.reset();
     closeMenu();
+  }
+
+  /**
+   * A record is keyed by the selected files and a bounded sample of their
+   * content, so the same cartridge and BIOS find it again while another game,
+   * BIOS, system or patched ROM does not.
+   */
+  function buildFingerprint(digest: number): string {
+    const files: SaveStateFile[] = [];
+    const add = (role: SaveStateFile['role'], file: File | null): void => {
+      if (!file) return;
+      files.push({
+        role,
+        name: file.name,
+        size: file.size,
+        lastModified: file.lastModified,
+      });
+    };
+    add('rom', state.files.rom);
+    add('bios', state.files.bios);
+    add('bios2', state.files.bios2);
+    for (const disc of state.files.disc) add('disc', disc);
+    return fingerprint(state.system, files, digest);
+  }
+
+  /** Null until boot has identified the game; both actions stay disabled. */
+  function stateFingerprint(): string | null {
+    return gameFingerprint;
+  }
+
+  function stateStore(): Promise<StateStore> {
+    stateStorePromise ??= openStateStore(() => {
+      // Another tab upgraded or closed the database: never keep this dead
+      // store, so the next menu action reopens (or surfaces unavailable).
+      stateStorePromise = null;
+    }).catch((error: unknown) => {
+      // A blocked/private-mode browser can recover (permission change), so a
+      // later action may try to open again instead of caching the failure.
+      stateStorePromise = null;
+      throw error;
+    });
+    return stateStorePromise;
+  }
+
+  function stateActionError(error: unknown, action: 'save' | 'load'): string {
+    if (error instanceof StateStoreError) return stateStorageMessage(error.code);
+    const text = error instanceof Error ? error.message : String(error);
+    return action === 'save'
+      ? `Could not save state: ${text}`
+      : `Could not load state: ${text}`;
+  }
+
+  function setStateHint(text: string | null): void {
+    stateHint.textContent = text ?? '';
+    stateHint.hidden = !text;
+  }
+
+  /**
+   * Enable Load only for a record this core can actually load. A storage
+   * failure passes its own message and keeps Load disabled.
+   */
+  function applyStateAvailability(
+    record: Pick<SaveStateMeta, 'coreVersion'> | null,
+    storageHint?: string,
+  ): void {
+    const hint =
+      storageHint ?? loadStateHint(record, { coreVersion: GEOLITH_VERSION });
+    loadStateReady = storageHint === undefined && hint === null;
+    saveStateAction.disabled = stateBusy || !booted;
+    loadStateAction.disabled = stateBusy || !loadStateReady;
+    setStateHint(hint);
+  }
+
+  async function refreshStateAvailability(): Promise<void> {
+    const fingerprint = stateFingerprint();
+    if (!booted || disposed || !fingerprint) return;
+    try {
+      const store = await stateStore();
+      // Metadata only: opening the menu must not read a multi-megabyte state.
+      const record = await store.getMeta(fingerprint);
+      if (disposed) return;
+      applyStateAvailability(record);
+    } catch (error) {
+      if (disposed) return;
+      // No toast here: this runs every time the menu opens. The action itself
+      // still reports the storage problem.
+      applyStateAvailability(
+        null,
+        stateStorageMessage(stateStoreErrorCode(error)),
+      );
+    }
+  }
+
+  /**
+   * Start an in-flight state action. Disabling the focused button would drop
+   * focus to `<body>`, so park it on Resume first and keep keyboard users in
+   * the dialog.
+   */
+  function beginStateRequest(): void {
+    stateBusy = true;
+    if (menu.contains(document.activeElement)) {
+      menu.querySelector<HTMLElement>('[data-menu-action="resume"]')?.focus();
+    }
+    saveStateAction.disabled = true;
+    loadStateAction.disabled = true;
+  }
+
+  async function saveStateNow(): Promise<void> {
+    const fingerprint = stateFingerprint();
+    if (!engine || !booted || stateBusy || !fingerprint) return;
+    beginStateRequest();
+    try {
+      const bytes = await engine.saveState();
+      const store = await stateStore();
+      await store.put({
+        fingerprint,
+        label: gameName,
+        system: state.system,
+        coreVersion: GEOLITH_VERSION,
+        appVersion: APP_VERSION,
+        savedAt: Date.now(),
+        bytes,
+      });
+      if (!disposed) showToast('State saved');
+    } catch (error) {
+      if (!disposed) showToast(stateActionError(error, 'save'));
+    } finally {
+      stateBusy = false;
+      if (!disposed) await refreshStateAvailability();
+    }
+  }
+
+  async function loadStateNow(): Promise<void> {
+    const fingerprint = stateFingerprint();
+    if (!engine || !booted || stateBusy || !fingerprint) return;
+    beginStateRequest();
+    try {
+      const store = await stateStore();
+      const meta = await store.getMeta(fingerprint);
+      if (!meta) {
+        if (!disposed) showToast(NO_SAVE_HINT);
+        return;
+      }
+      // Load is disabled for an incompatible record, but re-check: the record
+      // can change between the menu refresh and the click.
+      const compatibility = checkCompatibility(meta, {
+        coreVersion: GEOLITH_VERSION,
+      });
+      if (!compatibility.ok) {
+        if (!disposed) showToast(compatibility.message);
+        return;
+      }
+      const record = await store.getRecord(fingerprint);
+      if (!record) {
+        if (!disposed) showToast(NO_SAVE_HINT);
+        return;
+      }
+      await engine.loadState(record.bytes);
+      if (!disposed) showToast('State loaded');
+    } catch (error) {
+      if (!disposed) showToast(stateActionError(error, 'load'));
+    } finally {
+      stateBusy = false;
+      if (!disposed) await refreshStateAvailability();
+    }
   }
 
   // -------------------------------------------------------------- fullscreen
@@ -641,8 +841,14 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         case 'reset':
           resetGame();
           break;
+        case 'state-save':
+          void saveStateNow();
+          break;
+        case 'state-load':
+          void loadStateNow();
+          break;
         case 'close':
-          void closePlayer();
+          if (!stateBusy) void closePlayer();
           break;
         default:
           break;
@@ -898,6 +1104,20 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         return;
       }
 
+      // The quick-save key includes a bounded content sample, so a patched or
+      // re-downloaded ROM with unchanged metadata cannot share another game's
+      // slot. Computed once per boot; the menu is unreachable until booted.
+      gameFingerprint = buildFingerprint(
+        await gameContentDigest(romFile, {
+          streamed: isCdSystem(state.system),
+          loaded: rom,
+        }),
+      );
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
+
       setOverlay('loading', 'Loading engine…', 'Fetching the WebAssembly Geolith core.');
       const sdkUrl = new URL(
         `${import.meta.env.BASE_URL}engine/geolith.sdk.js`,
@@ -1070,6 +1290,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     degradedLayout.removeEventListener('change', showDegradedNotice);
     unsubscribeFullscreen();
     if (toastTimer) clearTimeout(toastTimer);
+    const store = stateStorePromise;
+    stateStorePromise = null;
+    if (store) void store.then((opened) => opened.close()).catch(() => {});
     if (engine) {
       try {
         engine.destroy();

@@ -81,6 +81,8 @@ type WorkerInMessage =
   | { type: 'reset' }
   | { type: 'axis'; dx: number; dy: number }
   | { type: 'stats-request'; id: number }
+  | { type: 'state-save'; id: number }
+  | { type: 'state-load'; id: number; data: Uint8Array }
   | { type: 'destroy' };
 
 let ringControl: Int32Array | null = null;
@@ -333,6 +335,86 @@ async function initialize(message: Extract<WorkerInMessage, { type: 'init' }>): 
   }
 }
 
+/**
+ * State bytes the worker can hand over without copying: the SDK already
+ * returns an exact-sized `HEAPU8.slice()`, but never transfer a view that
+ * shares a larger buffer.
+ */
+function transferableState(bytes: Uint8Array): Uint8Array {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Save/load run on the worker's own event loop while the SDK keeps its frame
+ * timer; a cartridge state is hundreds of KB and the core's disc constant is
+ * ~7.8 MB, all produced by one synchronous core call, so a save does not need
+ * its own thread. The initiator waits with an id, exactly like
+ * `stats-request`/`stats`.
+ */
+async function handleStateSave(id: number): Promise<void> {
+  const instance = engine;
+  if (!instance) {
+    post({
+      type: 'state-error',
+      id,
+      message: 'neoweb: save state needs a running game',
+    });
+    return;
+  }
+  // The engine contract marks the pair optional; this core implements both.
+  const save = instance.saveState?.bind(instance);
+  if (!save) {
+    post({
+      type: 'state-error',
+      id,
+      message: 'neoweb: this core does not support save states',
+    });
+    return;
+  }
+  try {
+    const bytes = transferableState(await save());
+    // destroy may have been handled while the core call was in flight.
+    if (destroyed) return;
+    post({ type: 'state-saved', id, data: bytes }, [bytes.buffer as ArrayBuffer]);
+  } catch (error) {
+    post({ type: 'state-error', id, message: errorText(error) });
+  }
+}
+
+async function handleStateLoad(id: number, data: Uint8Array): Promise<void> {
+  const instance = engine;
+  if (!instance) {
+    post({
+      type: 'state-error',
+      id,
+      message: 'neoweb: load state needs a running game',
+    });
+    return;
+  }
+  const restore = instance.loadState?.bind(instance);
+  if (!restore) {
+    post({
+      type: 'state-error',
+      id,
+      message: 'neoweb: this core does not support save states',
+    });
+    return;
+  }
+  try {
+    await restore(data);
+    if (destroyed) return;
+    post({ type: 'state-loaded', id });
+  } catch (error) {
+    post({ type: 'state-error', id, message: errorText(error) });
+  }
+}
+
 scope.addEventListener('message', (event) => {
   const message = event.data;
   switch (message.type) {
@@ -400,6 +482,12 @@ scope.addEventListener('message', (event) => {
       });
       break;
     }
+    case 'state-save':
+      void handleStateSave(message.id);
+      break;
+    case 'state-load':
+      void handleStateLoad(message.id, message.data);
+      break;
     case 'destroy':
       destroyed = true;
       engine?.destroy();

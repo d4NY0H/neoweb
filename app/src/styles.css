@@ -943,7 +943,11 @@ code {
   cursor: pointer;
 }
 
-.nw-menu__action:hover { background: rgba(255, 255, 255, 0.12); }
+.nw-menu__action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.nw-menu__action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .nw-menu__action--primary {
   border-color: rgba(224, 18, 26, 0.65);
   background: rgba(224, 18, 26, 0.18);
@@ -972,6 +976,12 @@ code {
   font-size: 11px;
   line-height: 1.5;
   text-align: center;
+}
+
+/* Save-state availability/refusal message under the Save/Load row. */
+.nw-menu__hint--state {
+  margin: 6px 0 0;
+  text-align: left;
 }
 
 .nw-toast {

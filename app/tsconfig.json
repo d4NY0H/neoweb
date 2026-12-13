@@ -4,6 +4,9 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // `game-digest.ts` is also imported by a node:test file, which needs the
+    // explicit extension; Vite resolves the same specifier.
+    "allowImportingTsExtensions": true,
     "types": ["vite/client"],
 
     "strict": true,
