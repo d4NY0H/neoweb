@@ -53,7 +53,11 @@ import {
   openStateStore,
   stateStoreErrorCode,
 } from '../player/state-store';
-import { canUseWorker, createWorkerEngine } from '../player/worker-engine';
+import {
+  canUseWorker,
+  createWorkerEngine,
+  type WorkerEngine,
+} from '../player/worker-engine';
 import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import { mountOsd, type OsdHandle } from './osd';
 
@@ -68,7 +72,7 @@ const SCANLINES_KEY = 'neoweb.crt.scanlines';
 const FORCE_MAIN_ENGINE =
   new URLSearchParams(location.search).get('engine') === 'main';
 
-type OverlayMode = 'loading' | 'error' | 'hidden';
+type OverlayMode = 'loading' | 'error' | 'audio' | 'hidden';
 
 function readStored(key: string): string | null {
   try {
@@ -100,7 +104,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       <span class="visually-hidden" data-status role="status" aria-live="polite">LOADING</span>
 
       <div class="player-overlay" data-overlay data-state="loading" role="status" aria-live="polite">
-        <div class="overlay-card">
+        <div class="overlay-card" data-overlay-card tabindex="-1">
           <p class="overlay-kicker">neoweb</p>
           <h2 class="overlay-title" data-overlay-title>Loading engine…</h2>
           <p class="overlay-detail" data-overlay-detail>Reading the ROM and BIOS locally.</p>
@@ -108,10 +112,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             <div class="overlay-progress-fill" data-overlay-progress-fill></div>
           </div>
           <div class="overlay-actions" data-overlay-actions hidden>
-            <button type="button" class="btn btn-primary" data-action="close">Back to library</button>
+            <button type="button" class="btn btn-primary" data-audio-action="resume" hidden>Resume audio</button>
+            <button type="button" class="btn btn-secondary" data-audio-action="continue" hidden>Continue without sound</button>
+            <button type="button" class="btn btn-primary" data-overlay-back data-action="close">Back to library</button>
           </div>
         </div>
       </div>
+
+      <button type="button" class="nw-sound-badge" data-sound-badge hidden>
+        <span class="nw-sound-badge__dot" aria-hidden="true"></span>
+        <span data-sound-badge-label>Sound off · retry</span>
+      </button>
 
       <div class="nw-menu" data-menu hidden>
         <div class="nw-menu__card" role="dialog" aria-modal="true" aria-labelledby="nw-menu-title">
@@ -178,6 +189,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const overlayActions = query<HTMLDivElement>('[data-overlay-actions]');
   const overlayProgress = query<HTMLDivElement>('[data-overlay-progress]');
   const overlayProgressFill = query<HTMLDivElement>('[data-overlay-progress-fill]');
+  const overlayCard = query<HTMLDivElement>('[data-overlay-card]');
+  const overlayBackAction = query<HTMLButtonElement>('[data-overlay-back]');
+  const audioResumeAction = query<HTMLButtonElement>('[data-audio-action="resume"]');
+  const audioContinueAction = query<HTMLButtonElement>('[data-audio-action="continue"]');
+  const soundBadge = query<HTMLButtonElement>('[data-sound-badge]');
+  const soundBadgeLabel = query<HTMLSpanElement>('[data-sound-badge-label]');
   const menu = query<HTMLDivElement>('[data-menu]');
   const menuTitle = query<HTMLHeadingElement>('[data-menu-title]');
   const menuFps = query<HTMLSpanElement>('[data-menu-fps]');
@@ -216,6 +233,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let engineMode: 'worker' | 'main' = 'main';
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let previousFocus: HTMLElement | null = null;
+  /** The audio watchdog reported a dead ring consumer (worker path only). */
+  let audioStalled = false;
+  /** Owner of the watchdog; null on the main-thread path, which has none. */
+  let audioEngine: WorkerEngine | null = null;
+  /** A recovery attempt is in flight; the overlay/badge actions are disabled. */
+  let audioRecoveryBusy = false;
   /** An IndexedDB call is in flight; both state buttons stay disabled. */
   let stateBusy = false;
   /** The current game has a record this core can load. */
@@ -382,12 +405,20 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     setStatus('PAUSED');
   }
 
-  function resumeGame(): void {
-    if (!engine || !booted || !paused || closing) return;
+  function markRunning(): void {
     paused = false;
-    engine.resume();
     poller.start();
     setStatus('RUNNING');
+  }
+
+  function resumeGame(): void {
+    if (!engine || !booted || !paused || closing) return;
+    // A dead ring consumer is not resumable from here: the picture would run on
+    // the wall-clock fallback while the sound stayed off. The audio overlay
+    // owns that decision (Resume audio / Continue without sound).
+    if (audioStalled) return;
+    engine.resume();
+    markRunning();
   }
 
   function updateMenuState(): void {
@@ -402,6 +433,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
 
   function openMenu(): void {
     if (disposed || closing || !booted || menuOpen) return;
+    // The audio overlay is a modal decision; the menu must not stack on it and
+    // offer a Resume that would silently bypass recovery. A recovery in flight
+    // must not be interrupted by a pause it did not ask for either.
+    if (audioStalled || audioRecoveryBusy) return;
     menuOpen = true;
     previousFocus =
       document.activeElement instanceof HTMLElement
@@ -428,6 +463,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     playerElement.classList.remove('is-menu-open');
     osd?.setMenuOpen(false);
     if (!closing) resumeGame();
+    // The sound path died while the menu was up (unreachable in practice: the
+    // menu suspends the context): do not resume, show the recovery overlay.
+    syncAudioOverlay();
     if (previousFocus && document.contains(previousFocus)) {
       previousFocus.focus();
     } else {
@@ -638,6 +676,33 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     }, durationMs);
   }
 
+  /** Keep Tab inside a modal container (menu, audio overlay). */
+  function trapTabKey(event: KeyboardEvent, container: HTMLElement): void {
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        'button:not([disabled]):not([hidden])',
+      ),
+    );
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    // The audio overlay's card is a focus target of its own while the actions
+    // are disabled; treat "not on a button" as the edge so Shift+Tab from the
+    // card cannot escape backwards either.
+    const onButton = active instanceof HTMLElement && focusable.includes(active);
+    if (event.shiftKey) {
+      if (active === first || !onButton) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !onButton) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   // The degraded notice is about the OSD not fitting, not the chrome.
   const degradedLayout = window.matchMedia(
     '(orientation: landscape) and (max-width: 639px)',
@@ -661,12 +726,150 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   }
 
   function setOverlay(mode: OverlayMode, title?: string, detail?: string): void {
+    const audio = mode === 'audio';
     overlay.dataset.state = mode;
     overlay.hidden = mode === 'hidden';
     if (title !== undefined) overlayTitle.textContent = title;
     if (detail !== undefined) overlayDetail.textContent = detail;
-    overlayActions.hidden = mode !== 'error';
-    overlay.setAttribute('role', mode === 'error' ? 'alert' : 'status');
+    overlayActions.hidden = mode !== 'error' && !audio;
+    audioResumeAction.hidden = !audio;
+    audioContinueAction.hidden = !audio;
+    overlayBackAction.classList.toggle('btn-primary', !audio);
+    overlayBackAction.classList.toggle('btn-quiet', audio);
+    const alert = mode === 'error' || audio;
+    overlay.setAttribute('role', alert ? 'alert' : 'status');
+    overlay.setAttribute('aria-live', alert ? 'assertive' : 'polite');
+    if (!audio) overlay.removeAttribute('aria-busy');
+  }
+
+  // --------------------------------------------------------- audio stall UI
+  /** True while the recoverable "Sound stopped" overlay owns the screen. */
+  function audioOverlayOpen(): boolean {
+    return !overlay.hidden && overlay.dataset.state === 'audio';
+  }
+
+  function setAudioActionsBusy(busy: boolean): void {
+    audioRecoveryBusy = busy;
+    if (
+      busy &&
+      overlay.contains(document.activeElement) &&
+      document.activeElement !== overlayBackAction
+    ) {
+      // Disabling the focused button would drop focus to <body>, taking the Tab
+      // trap and the Enter/Space guard with it. Park focus on the card; the
+      // failure path focuses Resume again.
+      overlayCard.focus();
+    }
+    audioResumeAction.disabled = busy;
+    audioContinueAction.disabled = busy;
+    if (busy) overlay.setAttribute('aria-busy', 'true');
+    else overlay.removeAttribute('aria-busy');
+  }
+
+  function showAudioOverlay(detail?: string): void {
+    if (disposed || closing) return;
+    setOverlay(
+      'audio',
+      'Sound stopped',
+      detail ??
+        'The browser stopped delivering audio frames, so the game is paused and your progress is safe. Resume audio to rebuild the sound path.',
+    );
+    audioResumeAction.focus();
+  }
+
+  /** Pause and show the overlay once the player can actually see it. */
+  function syncAudioOverlay(): void {
+    if (!audioStalled || disposed || closing) return;
+    if (menuOpen || document.visibilityState === 'hidden') return;
+    if (audioOverlayOpen()) return;
+    showAudioOverlay();
+  }
+
+  /**
+   * Called by the engine once the ring consumer has been frozen for 3 s while
+   * the context still reported `running`. The engine has stopped watching.
+   */
+  function onAudioStalled(): void {
+    if (disposed || closing || audioStalled) return;
+    // A fatal boot/worker error owns the screen; a late trip must not cover it.
+    if (!overlay.hidden && overlay.dataset.state === 'error') return;
+    audioStalled = true;
+    pauseGame();
+    setStatus('AUDIO STOPPED');
+    syncAudioOverlay();
+  }
+
+  async function resumeAudioFromOverlay(): Promise<void> {
+    if (!audioEngine || audioRecoveryBusy || disposed) return;
+    setAudioActionsBusy(true);
+    overlayDetail.textContent = 'Restarting the audio path…';
+    const result = await audioEngine.resumeAudioPipeline();
+    if (disposed || closing) return;
+    setAudioActionsBusy(false);
+    if (result.ok) {
+      audioStalled = false;
+      setOverlay('hidden');
+      markRunning();
+      playerElement.focus();
+      showToast('Sound is back.', 3000);
+      return;
+    }
+    // A hidden tab or a pause stopped the attempt; the engine kept the game
+    // paused. Restore the overlay's actionable copy and keep the freeze.
+    if (result.aborted) {
+      showAudioOverlay();
+      return;
+    }
+    // The engine left the game paused; keep the overlay up with the reason.
+    showAudioOverlay(
+      `Still no sound: ${result.reason}. Try again, continue without sound, or go back to the library.`,
+    );
+  }
+
+  /**
+   * The player accepts silence. The engine stops watching so it cannot pause
+   * again, and a persistent badge offers a retry.
+   */
+  function continueWithoutSound(): void {
+    if (!audioEngine || disposed || closing) return;
+    audioStalled = false;
+    audioEngine.continueWithoutAudio();
+    setAudioActionsBusy(false);
+    setOverlay('hidden');
+    resumeGame();
+    soundBadgeLabel.textContent = 'Sound off · retry';
+    soundBadge.hidden = false;
+    soundBadge.focus();
+    showToast('Running without sound — the Sound off badge retries.', 5000);
+  }
+
+  async function retryAudioFromBadge(): Promise<void> {
+    if (!audioEngine || audioRecoveryBusy || disposed) return;
+    audioRecoveryBusy = true;
+    // Do not disable the focused badge: that would drop focus to <body>. The
+    // re-entry guard above makes a second Enter/Space harmless.
+    soundBadge.setAttribute('aria-busy', 'true');
+    soundBadgeLabel.textContent = 'Retrying sound…';
+    const result = await audioEngine.resumeAudioPipeline();
+    if (disposed || closing) return;
+    soundBadge.removeAttribute('aria-busy');
+    audioRecoveryBusy = false;
+    soundBadgeLabel.textContent = 'Sound off · retry';
+    if (result.ok) {
+      audioStalled = false;
+      soundBadge.hidden = true;
+      playerElement.focus();
+      showToast('Sound is back.', 3000);
+      return;
+    }
+    // A hidden tab (or a new pause) stopped the attempt and the engine paused
+    // the game. Show the menu so the frozen picture is explained when the tab
+    // returns; the badge and the silence choice stay untouched.
+    if (result.aborted) {
+      openMenu();
+      return;
+    }
+    showToast(`Still no sound: ${result.reason}.`, 5000);
   }
 
   function handleEngineEvent(event: GeolithEngineEvent): void {
@@ -757,6 +960,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     }
     exitFullscreen();
+    audioEngine = null;
     if (engine) {
       try {
         engine.destroy();
@@ -812,23 +1016,42 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (event.code === 'Enter' || event.code === 'Space') {
       event.stopPropagation();
     }
-    if (event.key !== 'Tab') return;
-    const focusable = Array.from(
-      menu.querySelectorAll<HTMLElement>('button:not([disabled])'),
-    );
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
+    trapTabKey(event, menu);
+  });
+  // Same guard for the audio overlay: Enter/Space must activate its buttons,
+  // not the engine, and Tab stays inside the dialog.
+  overlay.addEventListener('keydown', (event) => {
+    if (!audioOverlayOpen()) return;
+    if (event.code === 'Enter' || event.code === 'Space') {
+      event.stopPropagation();
+    }
+    trapTabKey(event, overlay);
+  });
+  soundBadge.addEventListener('keydown', (event) => {
+    if (event.code === 'Enter' || event.code === 'Space') {
+      event.stopPropagation();
     }
   });
   playerElement.addEventListener('click', (event) => {
     if (!(event.target instanceof Element)) return;
+    const audioAction = event.target.closest<HTMLElement>('[data-audio-action]');
+    if (audioAction) {
+      switch (audioAction.dataset.audioAction) {
+        case 'resume':
+          void resumeAudioFromOverlay();
+          break;
+        case 'continue':
+          continueWithoutSound();
+          break;
+        default:
+          break;
+      }
+      return;
+    }
+    if (event.target.closest('[data-sound-badge]')) {
+      void retryAudioFromBadge();
+      return;
+    }
     const action = event.target.closest<HTMLElement>('[data-menu-action]');
     if (action) {
       switch (action.dataset.menuAction) {
@@ -927,8 +1150,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
 
   const onVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden' && booted && !menuOpen && !closing) {
-      openMenu();
+      // The audio overlay is already a paused modal: do not stack the menu, and
+      // do not interrupt a recovery that is already running.
+      if (!audioStalled && !audioRecoveryBusy) openMenu();
+      return;
     }
+    if (document.visibilityState === 'visible') syncAudioOverlay();
   };
   document.addEventListener('visibilitychange', onVisibilityChange, {
     passive: true,
@@ -945,10 +1172,13 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       case 'Escape':
         // In native fullscreen the browser consumes Esc to leave fullscreen.
         if (document.fullscreenElement) return;
+        // The audio overlay is modal: Esc must not open the menu underneath.
+        if (audioStalled) return;
         event.preventDefault();
         toggleMenu();
         break;
       case 'KeyM':
+        if (audioStalled) return;
         event.preventDefault();
         toggleMenu();
         break;
@@ -980,6 +1210,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       getMode: () => 'worker' | 'main';
       getStats: () => unknown;
       isMenuOpen: () => boolean;
+      isAudioStalled: () => boolean;
     };
   };
   const debugHook = {
@@ -990,6 +1221,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       (engine as (GeolithEngine & { getLatencyStats?: () => unknown }) | null)
         ?.getLatencyStats?.() ?? null,
     isMenuOpen: (): boolean => menuOpen,
+    isAudioStalled: (): boolean => audioStalled,
   };
   if (import.meta.env.DEV) debugWindow.__neoweb = debugHook;
 
@@ -1185,6 +1417,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           vfs: discVfs,
           options,
           onEvent: handleEngineEvent,
+          onAudioStalled,
           onError: (error) => {
             if (disposed) return;
             console.error('[neoweb] worker engine failed', error);
@@ -1198,6 +1431,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
 
         input.attach(workerEngine);
         engine = workerEngine;
+        audioEngine = workerEngine;
         state.engine = workerEngine;
         booted = true;
         workerEngine.start();
@@ -1256,6 +1490,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       console.error('[neoweb] engine boot failed', error);
       setStatus('ERROR');
       setOverlay('error', 'Could not start the emulator', message);
+      audioEngine = null;
       if (engine) {
         try {
           engine.destroy();
@@ -1293,6 +1528,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     const store = stateStorePromise;
     stateStorePromise = null;
     if (store) void store.then((opened) => opened.close()).catch(() => {});
+    audioEngine = null;
     if (engine) {
       try {
         engine.destroy();

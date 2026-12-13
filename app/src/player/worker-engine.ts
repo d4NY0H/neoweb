@@ -13,7 +13,12 @@ import type {
   GeolithEngineEvent,
   GeolithSystem,
 } from '../engine-types';
-import { startRingAudio } from './audio-ring';
+import { startRingAudio, replaceRingSink, reopenRingAudio } from './audio-ring';
+import type { RingAudio } from './audio-ring';
+import {
+  AUDIO_LIVENESS_SAMPLE_MS,
+  AudioLivenessLatch,
+} from './audio-liveness';
 import {
   createFrameRing,
   FRAME_BYTES,
@@ -48,6 +53,12 @@ export interface WorkerEngineConfig {
   storageNamespace?: string;
   onEvent: (event: GeolithEngineEvent) => void;
   onError: (error: Error) => void;
+  /**
+   * The ring consumer froze for 3 s while the context still reported
+   * `running`. The engine has already stopped watching and stayed running;
+   * the view pauses the game and offers recovery.
+   */
+  onAudioStalled?: () => void;
 }
 
 type OutMessage =
@@ -64,6 +75,67 @@ type OutMessage =
 
 /** How long a save/load may wait for the worker before it fails loudly. */
 const STATE_REQUEST_TIMEOUT_MS = 15000;
+
+/**
+ * How long one recovery rung may go without ring progress before the next rung
+ * is tried: three watchdog samples, so a healthy node (which consumes every
+ * render quantum, ~2.7 ms) passes easily and a dead one fails fast. Combined
+ * with the 2 s resume bound and the 6 s addModule race, the whole ladder is
+ * bounded at roughly 10 s in the worst case.
+ */
+const AUDIO_RECOVERY_PROBE_MS = AUDIO_LIVENESS_SAMPLE_MS * 3;
+
+/** Poll interval inside a recovery probe. */
+const AUDIO_RECOVERY_POLL_MS = 60;
+
+/** A wedged `resume()` must fail the rung instead of hanging the overlay. */
+const AUDIO_RESUME_TIMEOUT_MS = 2000;
+
+export interface AudioRecoveryResult {
+  /** True when the ring consumer is demonstrably delivering frames again. */
+  ok: boolean;
+  /**
+   * The player paused the game while the attempt was running (menu, hidden
+   * tab). The attempt stopped without touching the audio graph; there is no
+   * failure to report and the overlay/badge state stays as it was.
+   */
+  aborted: boolean;
+  /** User-facing reason when `ok` is false and `aborted` is false, else null. */
+  reason: string | null;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Errors carry the `neoweb:` prefix for logs; the overlay does not. */
+function audioReason(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.replace(/^neoweb:\s*/, '');
+}
+
+/**
+ * Resume an AudioContext, but never wait on a wedged one: a `resume()` that
+ * never settles would otherwise leave the overlay on "Restarting the audio
+ * path…" with the actions disabled for good.
+ */
+async function resumeWithTimeout(context: AudioContext): Promise<void> {
+  if (context.state === 'running') return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      context.resume(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('the audio context did not resume within 2 s')),
+          AUDIO_RESUME_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 
 /** All APIs needed for the worker path must be present. */
 export function canUseWorker(): boolean {
@@ -88,9 +160,11 @@ function transferableBytes(bytes: Uint8Array): Uint8Array {
 export class WorkerEngine implements GeolithEngine {
   private readonly worker: Worker;
   private readonly canvas: HTMLCanvasElement;
-  private readonly audio: Awaited<ReturnType<typeof startRingAudio>>;
+  /** Replaced by the recovery ladder (new node or new context, same ring). */
+  private audio: RingAudio;
   private readonly onEvent: (event: GeolithEngineEvent) => void;
   private readonly onError: (error: Error) => void;
+  private readonly onAudioStalled: () => void;
   private readonly frameRing: FrameRing | null;
   private frameCtx: CanvasRenderingContext2D | null = null;
   private frameImage: ImageData | null = null;
@@ -106,6 +180,22 @@ export class WorkerEngine implements GeolithEngine {
   private destroyed = false;
   /** Why state calls must fail at once (worker crash or destroy), else null. */
   private deadReason: string | null = null;
+  /** Latch for a `running` context with a frozen ring consumer. */
+  private readonly liveness = new AudioLivenessLatch();
+  private audioWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The watchdog must stay quiet after the player accepted silence (continue
+   * without sound) or after a failed recovery; only an explicit retry restarts
+   * it. Otherwise the game would pause again three seconds later, forever.
+   */
+  private audioWatchdogSuppressed = false;
+  /**
+   * The stall overlay is up and the game is paused for it. `resume()` alone
+   * must not lift that freeze; only the ladder or continueWithoutAudio() does.
+   */
+  private audioStalled = false;
+  /** One recovery attempt at a time (overlay button, badge retry). */
+  private recoveringAudio = false;
   private readonly heldKeys = new Set<string>();
   private statsId = 0;
   private readonly statsWaiters = new Map<
@@ -125,7 +215,7 @@ export class WorkerEngine implements GeolithEngine {
   constructor(
     worker: Worker,
     canvas: HTMLCanvasElement,
-    audio: Awaited<ReturnType<typeof startRingAudio>>,
+    audio: RingAudio,
     config: WorkerEngineConfig,
   ) {
     this.worker = worker;
@@ -135,6 +225,7 @@ export class WorkerEngine implements GeolithEngine {
     this.frameRing = this.presentation === 'main' ? createFrameRing() : null;
     this.onEvent = config.onEvent;
     this.onError = config.onError;
+    this.onAudioStalled = config.onAudioStalled ?? (() => {});
     this.loaded = new Promise<void>((resolve, reject) => {
       this.resolveLoaded = resolve;
       this.rejectLoaded = reject;
@@ -149,6 +240,18 @@ export class WorkerEngine implements GeolithEngine {
     window.addEventListener('keydown', this.relayKeyDown);
     window.addEventListener('keyup', this.relayKeyUp);
     window.addEventListener('blur', this.releaseKeysOnBlur);
+    // Audio is ready and the sink consumes silence from creation, so samples
+    // taken during boot arm the latch; they cannot count towards a stall until
+    // start() clears `paused`. Seed a baseline synchronously first: the first
+    // timer tick is 250 ms away and a real advance in between must be visible.
+    this.liveness.sample({
+      consumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
+      running: this.audio.context.state === 'running',
+      paused: true,
+      hidden: document.visibilityState === 'hidden',
+      nowMs: performance.now(),
+    });
+    this.startAudioWatchdog();
   }
 
   /** Transfer the canvas (or frame ring) + assets and wait for the worker. */
@@ -246,12 +349,26 @@ export class WorkerEngine implements GeolithEngine {
     if (!this.running || this.paused) return;
     this.paused = true;
     this.worker.postMessage({ type: 'pause' });
+    this.suspendAudioContext();
+  }
+
+  private suspendAudioContext(): void {
     // destroy() may close the context before suspend() settles; a rejection
     // there is expected and must not surface as an unhandled rejection.
     void this.audio.context.suspend().catch(() => {});
   }
 
   resume(): void {
+    // Resuming frames alone is not enough when the consumer is dead: the
+    // picture would return on the wall-clock fallback while the sound stayed
+    // off, and nothing would offer recovery. The stall path goes through
+    // resumeAudioPipeline(); continueWithoutAudio() clears the stall for
+    // players who accept silence.
+    if (this.audioStalled) return;
+    this.resumeFrames();
+  }
+
+  private resumeFrames(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
     this.worker.postMessage({ type: 'resume' });
@@ -262,6 +379,268 @@ export class WorkerEngine implements GeolithEngine {
       .then(() => this.syncAudioState())
       .catch(() => {});
   }
+
+  /** True while the audio watchdog has latched a dead ring consumer. */
+  isAudioStalled(): boolean {
+    return this.audioStalled;
+  }
+
+  /**
+   * The player accepts silence: stop watching and let the game run. The badge
+   * retries later through resumeAudioPipeline().
+   */
+  continueWithoutAudio(): void {
+    this.stopAudioWatchdog();
+    this.audioWatchdogSuppressed = true;
+    this.audioStalled = false;
+    this.liveness.reset();
+  }
+
+  /**
+   * Recovery ladder for a dead ring consumer. No loops: one pass, then the
+   * caller reports the reason and keeps its overlay/badge.
+   *
+   * 1. resume the existing AudioContext (interruption, missed state);
+   * 2. a new worklet node on the same context and ring (processor died);
+   * 3. a new AudioContext on the same ring SAB (whole context unusable), refused
+   *    when the device changed sample rate.
+   *
+   * Each rung is judged by ring progress, not by construction succeeding: a
+   * node can be created in a context whose processor is dead. The frame loop is
+   * **not** resumed for the attempt: the worklet consumes silence on its own,
+   * and a failed retry must not advance the game behind an overlay that says it
+   * is paused. On success the stall freeze is lifted (only if the game was
+   * paused for it); on failure the game stays as it was. A pause the player
+   * asks for while the attempt runs (menu, hidden tab) aborts it untouched.
+   */
+  async resumeAudioPipeline(): Promise<AudioRecoveryResult> {
+    if (this.destroyed) {
+      return { ok: false, aborted: false, reason: 'the game is closing' };
+    }
+    if (this.deadReason) {
+      return { ok: false, aborted: false, reason: audioReason(this.deadReason) };
+    }
+    if (!this.running) {
+      return { ok: false, aborted: false, reason: 'the game is not running' };
+    }
+    if (this.recoveringAudio) {
+      return {
+        ok: false,
+        aborted: false,
+        reason: 'audio recovery is already running',
+      };
+    }
+    this.recoveringAudio = true;
+    const wasPaused = this.paused;
+    this.stopAudioWatchdog();
+    this.liveness.reset();
+    try {
+      // Rung 1: resume the context itself. The frame loop stays as it is.
+      let reason = 'the audio graph did not deliver frames';
+      if (this.recoveryInterrupted(wasPaused)) return this.audioAborted();
+      try {
+        await resumeWithTimeout(this.audio.context);
+        this.syncAudioState();
+        if (await this.waitForRingProgress(AUDIO_RECOVERY_PROBE_MS)) {
+          return this.audioRecovered(wasPaused);
+        }
+      } catch (error) {
+        reason = audioReason(error);
+      }
+
+      // Rung 2: a new sink node on the same context and ring.
+      if (this.destroyed) {
+        return { ok: false, aborted: false, reason: 'the game is closing' };
+      }
+      if (this.recoveryInterrupted(wasPaused)) return this.audioAborted();
+      try {
+        this.audio = replaceRingSink(this.audio);
+        if (await this.waitForRingProgress(AUDIO_RECOVERY_PROBE_MS)) {
+          return this.audioRecovered(wasPaused);
+        }
+        reason = 'a new audio worklet did not deliver frames';
+      } catch (error) {
+        reason = audioReason(error);
+      }
+
+      // Rung 3: a new context on the same ring SAB.
+      if (this.destroyed) {
+        return { ok: false, aborted: false, reason: 'the game is closing' };
+      }
+      if (this.recoveryInterrupted(wasPaused)) return this.audioAborted();
+      try {
+        await this.rebuildAudioContext();
+        if (this.recoveryInterrupted(wasPaused)) return this.audioAborted();
+        await resumeWithTimeout(this.audio.context);
+        this.syncAudioState();
+        if (await this.waitForRingProgress(AUDIO_RECOVERY_PROBE_MS)) {
+          return this.audioRecovered(wasPaused);
+        }
+        reason = 'a new audio context did not deliver frames';
+      } catch (error) {
+        reason = audioReason(error);
+      }
+
+      // Failed: never re-arm the watchdog on its own (that would pause again
+      // three seconds later, forever) and keep the frames frozen only if the
+      // player was paused for the overlay. A badge retry runs from a running
+      // game: leave it running and let the badge stay the retry entry point.
+      this.audioWatchdogSuppressed = true;
+      if (wasPaused) {
+        this.audioStalled = true;
+        // The ladder resumed the context to probe it; the game is still paused
+        // (pause() would no-op here because this.paused is already true).
+        this.suspendAudioContext();
+      }
+      return { ok: false, aborted: false, reason };
+    } finally {
+      this.recoveringAudio = false;
+    }
+  }
+
+  /**
+   * True when the player paused the game after the ladder started. The pause
+   * that owns the overlay (`wasPaused`) is not one of these: the ladder has to
+   * resume the context to probe it.
+   */
+  private recoveryInterrupted(wasPaused: boolean): boolean {
+    // A hidden tab counts even for the overlay: the attempt must never leave a
+    // running game (or a resumed context) behind an invisible tab.
+    if (document.visibilityState === 'hidden') return true;
+    return !wasPaused && this.paused;
+  }
+
+  /**
+   * Honour a pause that started mid-retry: stop touching the graph and leave
+   * the current context suspended, so a retry can never resume a game the
+   * player paused. The view reports nothing; the state is unchanged.
+   */
+  private audioAborted(): AudioRecoveryResult {
+    // Nothing may stay live in a hidden tab or behind a new pause. pause() is a
+    // no-op when the overlay already froze the game; the suspend covers a
+    // context the ladder resumed before the abort.
+    this.pause();
+    this.suspendAudioContext();
+    // A later permanent stall must still be detectable. A watchdog suppressed
+    // by continue-without-sound or an earlier failure stays suppressed.
+    this.startAudioWatchdog();
+    return { ok: false, aborted: true, reason: null };
+  }
+
+  private audioRecovered(wasPaused: boolean): AudioRecoveryResult {
+    // A pause or a hidden tab that landed during the final probe wins: never
+    // resume frames into a hidden tab or behind a pause the player asked for.
+    if (this.recoveryInterrupted(wasPaused)) return this.audioAborted();
+    this.audioStalled = false;
+    this.audioWatchdogSuppressed = false;
+    this.liveness.reset();
+    this.startAudioWatchdog();
+    // Only now lift the stall freeze: the game was kept frozen for the whole
+    // attempt so a failure could not advance it behind the overlay.
+    if (wasPaused) this.resumeFrames();
+    this.syncAudioState();
+    return { ok: true, aborted: false, reason: null };
+  }
+
+  /**
+   * Watch the ring's consumed counter until it moves or the budget runs out.
+   * A live worklet advances it every render quantum; a dead one never does.
+   */
+  private async waitForRingProgress(ms: number): Promise<boolean> {
+    const control = this.audio.ring.control;
+    const start = Atomics.load(control, 3) >>> 0;
+    const deadline = performance.now() + ms;
+    while (performance.now() < deadline) {
+      await delay(AUDIO_RECOVERY_POLL_MS);
+      if (this.destroyed) return false;
+      if ((Atomics.load(control, 3) >>> 0) !== start) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Rung 3: build a new context on the existing ring. The swap is the last
+   * step; on any failure the previous graph is reconnected and stays current.
+   * The caller decides whether to resume the new context (a player pause must
+   * leave it suspended).
+   */
+  private async rebuildAudioContext(): Promise<void> {
+    const previous = this.audio;
+    previous.context.removeEventListener('statechange', this.syncAudioState);
+    previous.node.disconnect();
+    let next: RingAudio | null = null;
+    try {
+      next = await reopenRingAudio(previous.ring);
+      if (this.destroyed) {
+        // destroy() ran while the module loaded: never leak a live context.
+        throw new Error('neoweb: the game is closing');
+      }
+    } catch (error) {
+      if (next) {
+        next.node.disconnect();
+        void next.context.close().catch(() => {});
+      }
+      try {
+        previous.node.connect(previous.context.destination);
+      } catch {
+        // The old graph is gone too; the caller reports the failure.
+      }
+      previous.context.addEventListener('statechange', this.syncAudioState);
+      throw error;
+    }
+    next.context.addEventListener('statechange', this.syncAudioState);
+    this.audio = next;
+    this.syncAudioState();
+    void previous.context.close().catch(() => {});
+  }
+
+  private startAudioWatchdog(): void {
+    if (
+      this.destroyed ||
+      this.audioWatchdogSuppressed ||
+      this.audioWatchdog !== null
+    ) {
+      return;
+    }
+    this.audioWatchdog = setTimeout(this.sampleAudioLiveness, AUDIO_LIVENESS_SAMPLE_MS);
+  }
+
+  private stopAudioWatchdog(): void {
+    if (this.audioWatchdog === null) return;
+    clearTimeout(this.audioWatchdog);
+    this.audioWatchdog = null;
+  }
+
+  /**
+   * One watchdog sample. Self-rescheduling instead of `setInterval`, so the
+   * latch always sees samples at least one interval apart.
+   */
+  private sampleAudioLiveness = (): void => {
+    this.audioWatchdog = null;
+    if (
+      this.destroyed ||
+      this.deadReason !== null ||
+      this.audioWatchdogSuppressed ||
+      this.audioStalled
+    ) {
+      return;
+    }
+    const result = this.liveness.sample({
+      consumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
+      running: this.audio.context.state === 'running',
+      // The menu, a hidden tab and a user pause all suspend the context; the
+      // latch must be inert there rather than count towards a stall.
+      paused: this.paused || !this.running,
+      hidden: document.visibilityState === 'hidden',
+      nowMs: performance.now(),
+    });
+    if (result.tripped) {
+      this.audioStalled = true;
+      this.onAudioStalled();
+      return;
+    }
+    this.audioWatchdog = setTimeout(this.sampleAudioLiveness, AUDIO_LIVENESS_SAMPLE_MS);
+  };
 
   reset(): void {
     this.worker.postMessage({ type: 'reset' });
@@ -335,6 +714,7 @@ export class WorkerEngine implements GeolithEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.deadReason = 'neoweb: the emulator worker stopped';
+    this.stopAudioWatchdog();
     this.failStateWaiters(this.deadReason);
     if (this.frameRaf) {
       cancelAnimationFrame(this.frameRaf);
@@ -376,6 +756,8 @@ export class WorkerEngine implements GeolithEngine {
       presentation: this.presentation,
       presentedFrames: this.presentedFrames,
       audioState: this.audio.context.state,
+      audioStalled: this.audioStalled,
+      paused: this.paused,
       mainSampleRate: this.audio.context.sampleRate,
       ringWrite: write,
       ringRead: read,
@@ -446,6 +828,10 @@ export class WorkerEngine implements GeolithEngine {
         return;
       }
       case 'exited':
+        // The worker destroyed the core, so its state calls must fail too and
+        // the watchdog has nothing left to watch.
+        this.deadReason ??= 'neoweb: the emulator worker stopped';
+        this.stopAudioWatchdog();
         return;
       default:
         return;
@@ -455,8 +841,10 @@ export class WorkerEngine implements GeolithEngine {
   private onWorkerError = (event: ErrorEvent): void => {
     const error = new Error(event.message || 'emulator worker crashed');
     // The worker is gone for good: fail state calls immediately instead of
-    // letting them sit until the timeout.
+    // letting them sit until the timeout, and stop the audio watchdog so it
+    // cannot raise the audio overlay over the error one.
     this.deadReason = 'neoweb: the emulator worker crashed';
+    this.stopAudioWatchdog();
     this.rejectLoaded(error);
     this.failStateWaiters(this.deadReason);
     this.onError(error);
@@ -464,7 +852,9 @@ export class WorkerEngine implements GeolithEngine {
 
   private onWorkerMessageError = (): void => {
     const message = 'emulator worker sent an uncloneable message';
-    this.failStateWaiters(`neoweb: the ${message}`);
+    this.deadReason = `neoweb: the ${message}`;
+    this.stopAudioWatchdog();
+    this.failStateWaiters(this.deadReason);
     this.onError(new Error(message));
   };
 
@@ -496,8 +886,10 @@ export class WorkerEngine implements GeolithEngine {
   private resumeAudio = (): void => {
     // A paused game must stay silent. Resuming on a stray tap in the options
     // menu would replay the ring's pre-pause tail for a split second; only an
-    // explicit resume() may restart the clock.
-    if (this.paused) return;
+    // explicit resume() may restart the clock. A stalled consumer is just as
+    // inert: resuming the context cannot revive it, and the overlay owns that
+    // decision (resumeAudioPipeline / continueWithoutAudio).
+    if (this.paused || this.audioStalled) return;
     // Safari reports system interruptions (calls, Siri) as a non-standard
     // `interrupted` state; a resume there can still fail until the
     // interruption ends, hence the catch.

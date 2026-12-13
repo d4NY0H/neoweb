@@ -29,6 +29,11 @@ export interface AudioRing {
   control: Int32Array;
   data: Int16Array;
   capacityFrames: number;
+  /**
+   * Rate the ring was sized for. The emulator's setup has this rate baked in,
+   * so a replacement AudioContext must report the same value.
+   */
+  sampleRate: number;
 }
 
 export function createAudioRing(sampleRate: number): AudioRing {
@@ -39,6 +44,7 @@ export function createAudioRing(sampleRate: number): AudioRing {
     control: new Int32Array(sab, 0, CONTROL_WORDS),
     data: new Int16Array(sab, CONTROL_BYTES),
     capacityFrames,
+    sampleRate,
   };
 }
 
@@ -115,6 +121,58 @@ export interface RingAudio {
 const loadedWorkletContexts = new WeakSet<AudioContext>();
 
 /**
+ * Register the sink module on a context, at most once per context. A context
+ * that never settles `addModule` is closed here (the 6 s race is the caller's
+ * timeout), so a failed load cannot leave a half-open context behind.
+ */
+async function ensureRingWorklet(context: AudioContext): Promise<void> {
+  if (loadedWorkletContexts.has(context)) return;
+  const url = URL.createObjectURL(
+    new Blob([RING_WORKLET_SOURCE], { type: 'application/javascript' }),
+  );
+  try {
+    await raceWorkletModuleLoad(context.audioWorklet.addModule(url));
+    loadedWorkletContexts.add(context);
+  } catch (error) {
+    if (error instanceof WorkletModuleTimeoutError) {
+      // close() can wait on the still-pending module, so never await it here.
+      void context.close().catch(() => {});
+    } else {
+      await context.close();
+    }
+    throw error;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Construct the sink node for a ring on an already-loaded context. */
+function createRingSink(context: AudioContext, ring: AudioRing): AudioWorkletNode {
+  return new AudioWorkletNode(context, 'neoweb-ring-sink', {
+    numberOfInputs: 0,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    processorOptions: { sab: ring.sab },
+  });
+}
+
+function connectRingSink(context: AudioContext, ring: AudioRing): AudioWorkletNode {
+  const node = createRingSink(context, ring);
+  node.connect(context.destination);
+  return node;
+}
+
+/**
+ * Drop the queued backlog: move the read cursor to the write head, which the
+ * worklet treats as a flush rather than an underrun. Used when a sink is
+ * replaced so it cannot replay up to two seconds of stale audio (the producer
+ * does the same on resume).
+ */
+function flushRing(ring: AudioRing): void {
+  Atomics.store(ring.control, 1, Atomics.load(ring.control, 0));
+}
+
+/**
  * Create (or reuse an already-unlocked) main-thread AudioContext and its SAB
  * ring sink. Passing a context created synchronously inside a user gesture
  * avoids Safari's post-await autoplay suspension.
@@ -127,31 +185,52 @@ export async function startRingAudio(
       ? existingContext
       : new AudioContext({ latencyHint: 'interactive' });
   const ring = createAudioRing(context.sampleRate);
-  if (!loadedWorkletContexts.has(context)) {
-    const url = URL.createObjectURL(
-      new Blob([RING_WORKLET_SOURCE], { type: 'application/javascript' }),
-    );
-    try {
-      await raceWorkletModuleLoad(context.audioWorklet.addModule(url));
-      loadedWorkletContexts.add(context);
-    } catch (error) {
-      if (error instanceof WorkletModuleTimeoutError) {
-        // close() can wait on the still-pending module, so never await it here.
-        void context.close().catch(() => {});
-      } else {
-        await context.close();
-      }
-      throw error;
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+  await ensureRingWorklet(context);
+  return { context, node: connectRingSink(context, ring), ring };
+}
+
+/**
+ * Recovery rung 2: a fresh sink node on the same context and ring.
+ *
+ * A processor that stopped (throw, swallowed interruption) leaves the context
+ * reporting `running` while the ring consumer is frozen; a new node on the
+ * same context is the cheapest way back. The module is already registered, so
+ * this is synchronous. The old node stays connected if construction fails.
+ */
+export function replaceRingSink(audio: RingAudio): RingAudio {
+  const node = createRingSink(audio.context, audio.ring);
+  audio.node.disconnect();
+  flushRing(audio.ring);
+  node.connect(audio.context.destination);
+  return { ...audio, node };
+}
+
+/**
+ * Recovery rung 3: a new AudioContext on the same ring SAB.
+ *
+ * The ring layout and its sample rate are baked into the emulator setup, so a
+ * device that changed rate cannot be reused: refuse instead of playing at the
+ * wrong pitch. The caller resumes the new context (rung 1 already proved a
+ * resume works) and drives its own probe.
+ */
+export async function reopenRingAudio(ring: AudioRing): Promise<RingAudio> {
+  const context = new AudioContext({ latencyHint: 'interactive' });
+  if (context.sampleRate !== ring.sampleRate) {
+    const message =
+      `neoweb: the audio device changed sample rate ` +
+      `(${ring.sampleRate} Hz → ${context.sampleRate} Hz); ` +
+      `audio cannot restart without a reload`;
+    void context.close().catch(() => {});
+    throw new Error(message);
   }
-  const node = new AudioWorkletNode(context, 'neoweb-ring-sink', {
-    numberOfInputs: 0,
-    numberOfOutputs: 1,
-    outputChannelCount: [2],
-    processorOptions: { sab: ring.sab },
-  });
+  try {
+    await ensureRingWorklet(context);
+  } catch (error) {
+    // ensureRingWorklet already closed the context it failed to load.
+    throw error;
+  }
+  const node = createRingSink(context, ring);
+  flushRing(ring);
   node.connect(context.destination);
   return { context, node, ring };
 }

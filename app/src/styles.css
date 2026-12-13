@@ -1025,6 +1025,13 @@ code {
   text-align: center;
 }
 
+/* The card is a focus target only while the audio actions are disabled (so the
+   Tab trap survives); it is not interactive, so it shows no focus ring. */
+.overlay-card:focus,
+.overlay-card:focus-visible {
+  outline: none;
+}
+
 .player-overlay[data-state="loading"] .overlay-card::before {
   content: "";
   width: 30px;
@@ -1054,6 +1061,10 @@ code {
   color: var(--danger);
 }
 
+.player-overlay[data-state="audio"] .overlay-kicker {
+  color: var(--amber);
+}
+
 .overlay-title {
   font-size: clamp(1.2rem, 3vw, 1.55rem);
   font-weight: 700;
@@ -1069,8 +1080,56 @@ code {
 
 .overlay-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   justify-content: center;
   margin-top: var(--space-1);
+}
+
+/* Touch-friendly targets: the audio overlay is the one dialog a player has to
+   act on without leaving the game. */
+.overlay-actions .btn {
+  min-width: 150px;
+  min-height: 44px;
+}
+
+/* Persistent badge shown only after "Continue without sound"; retries the
+   recovery ladder without pausing the game again. */
+.nw-sound-badge {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 125;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--amber);
+  border-radius: 999px;
+  background: rgba(20, 20, 23, 0.92);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nw-sound-badge:hover:not(:disabled) {
+  background: rgba(246, 185, 0, 0.16);
+}
+
+.nw-sound-badge[aria-busy="true"] {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.nw-sound-badge__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(246, 185, 0, 0.8);
 }
 
 /* ---- layout breakpoints ---- */
