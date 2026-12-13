@@ -22,6 +22,12 @@ GEOLITH_REPO="${GEOLITH_REPO:-https://gitlab.com/jgemu/geolith.git}"
 GEOLITH_VERSION="0.5.1"
 GEOLITH_REF="${GEOLITH_REF:-5854fb2d8acc1f0220472ff4ddf6174c329a0b5e}"
 
+# Hard Emscripten pin: codegen and the generated JS glue change between SDK
+# versions, and a local emsdk drifts from the Docker image without anyone
+# noticing. The Docker wrapper reads this value for its image tag, so there is
+# exactly one version to change.
+GEOLITH_EMCC_VERSION="7.0.1"
+
 # libchdr (rtissera fork): BSD-3-Clause, provides chd_open_core_file() which
 # geo_chd.c uses to read CHDs through geo_vfs (no stdio in the wasm build).
 # Its own deps (miniz 3.1.2, LZMA 26.02, zstd 1.6.0, dr_flac) are vendored in
@@ -33,6 +39,44 @@ CHDR_DIR="${BUILD_DIR}/libchdr"
 OPT="${GEOLITH_OPT:--O2}"
 
 mkdir -p "${BUILD_DIR}" "${OUT_DIR}"
+
+# --- Toolchain check --------------------------------------------------------
+# Fail before the (slow) clone and compile, not halfway through it. The check
+# only needs PATH, so it also holds inside the Docker image.
+if ! command -v emcc >/dev/null 2>&1; then
+    echo "error: emcc not found in PATH; Geolith needs Emscripten ${GEOLITH_EMCC_VERSION} (found: not found)." >&2
+    echo "       Activate the pinned emsdk, or set GEOLITH_ALLOW_EMCC_MISMATCH=1 to override deliberately." >&2
+    exit 1
+fi
+if ! EMCC_VERSION_LINE="$(emcc --version 2>/dev/null | sed -n '1p')"; then
+    echo "error: 'emcc --version' failed; Geolith needs Emscripten ${GEOLITH_EMCC_VERSION} (found: not found)." >&2
+    echo "       Reinstall/activate the pinned emsdk, or set GEOLITH_ALLOW_EMCC_MISMATCH=1 to override deliberately." >&2
+    exit 1
+fi
+# Only an exact MAJOR.MINOR.PATCH token counts. A suffix such as 7.0.1-git is
+# a different build and must not pass the pin.
+FOUND_EMCC_VERSION="$(printf '%s\n' "${EMCC_VERSION_LINE}" | sed -n 's/.*[[:space:]]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$/\1/p')"
+# Also keep the raw token (suffix included) for the error message, so a build
+# such as 7.0.1-git is named instead of being reported as missing.
+FOUND_EMCC_TOKEN="$(printf '%s\n' "${EMCC_VERSION_LINE}" | sed -n 's/.*[[:space:]]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[^[:space:]]*\)\([[:space:]].*\)\{0,1\}$/\1/p')"
+if [ -z "${EMCC_VERSION_LINE}" ]; then
+    FOUND_EMCC_DISPLAY="not found"
+elif [ -n "${FOUND_EMCC_VERSION}" ]; then
+    FOUND_EMCC_DISPLAY="${FOUND_EMCC_VERSION}"
+elif [ -n "${FOUND_EMCC_TOKEN}" ]; then
+    FOUND_EMCC_DISPLAY="${FOUND_EMCC_TOKEN} (not an exact MAJOR.MINOR.PATCH)"
+else
+    FOUND_EMCC_DISPLAY="unknown version"
+fi
+if [ "${FOUND_EMCC_VERSION}" != "${GEOLITH_EMCC_VERSION}" ]; then
+    if [ "${GEOLITH_ALLOW_EMCC_MISMATCH:-0}" = "1" ]; then
+        echo "warning: found emcc ${FOUND_EMCC_DISPLAY}, but Geolith is pinned to Emscripten ${GEOLITH_EMCC_VERSION}; continuing because GEOLITH_ALLOW_EMCC_MISMATCH=1. These artifacts are unverified." >&2
+    else
+        echo "error: found emcc ${FOUND_EMCC_DISPLAY}, but Geolith is pinned to Emscripten ${GEOLITH_EMCC_VERSION}." >&2
+        echo "       Install/activate Emscripten ${GEOLITH_EMCC_VERSION}, or set GEOLITH_ALLOW_EMCC_MISMATCH=1 to override deliberately." >&2
+        exit 1
+    fi
+fi
 
 # --- Fetch pinned source ----------------------------------------------------
 if [ ! -d "${SRC_DIR}/.git" ]; then
@@ -103,6 +147,12 @@ CHDR_SRCS=(
 CFLAGS=(
     "${OPT}"
     -std=c11
+    # Absolute checkout paths leak into __FILE__ (0.5.1 embedded libchdr's
+    # dr_flac.h path), so the same sources built at different paths produced
+    # different wasm bytes. Map both trees to stable virtual paths so the
+    # checkout path no longer affects the hash.
+    -ffile-prefix-map="${SRC_DIR}"=/geolith
+    -ffile-prefix-map="${CHDR_DIR}"=/libchdr
     -Isrc
     -Ideps           # <speex/speex_resampler.h>
     -Ideps/miniz     # <miniz.h>

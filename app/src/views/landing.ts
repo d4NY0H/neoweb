@@ -75,11 +75,11 @@ const SLOT_LABELS: Readonly<Record<AssetSlot, string>> = {
 const ROW_SLOTS = ['rom', 'bios'] as const;
 type RowSlot = (typeof ROW_SLOTS)[number];
 
-/** Outcome of one BIOS pick, so the drop summary can report ignored files. */
+/** Outcome of one BIOS pick, so the drop summary can report skipped files. */
 interface BiosPickResult {
   applied: boolean;
-  /** Files dropped because their BIOS role was already filled by this pick. */
-  ignored: number;
+  /** Files from this pick that landed in a BIOS slot; the rest were skipped. */
+  added: number;
 }
 
 const SLOT_HINTS: Readonly<Record<RowSlot, string>> = {
@@ -110,19 +110,20 @@ function isDiscKind(kind: AssetKind | null): boolean {
 }
 
 /**
- * Drop summary text: action only. When a BIOS pick ignored a duplicate, say
- * how many files were actually added; the row note explains why.
+ * Drop summary text: action only. When a BIOS pick skipped a file (a duplicate,
+ * a stray game or a discarded BIOS family), say how many files were actually
+ * added; the row note explains why.
  */
 function dropSummaryText(
   applied: boolean,
-  ignored: number,
+  added: number,
   files: readonly File[],
 ): string {
   const names =
     files.length > 1 ? `${files.length} files` : (files[0]?.name ?? 'file');
   if (!applied) return `Ignored: ${names}`;
-  if (ignored > 0) {
-    return `Added: ${files.length - ignored} of ${files.length} files`;
+  if (added < files.length) {
+    return `Added: ${added} of ${files.length} files`;
   }
   return `Added: ${names}`;
 }
@@ -723,7 +724,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         // Nothing usable: keep the current selection and only report the file.
         biosNote = note;
         renderBiosStatus();
-        return { applied: false, ignored: pair.ignored.length };
+        return { applied: false, added: 0 };
       }
 
       const nextMain = pair.main;
@@ -770,7 +771,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         return null;
       }
       renderBiosStatus();
-      return { applied: true, ignored: pair.ignored.length };
+      // The router counts only the picked files that landed in a BIOS slot, so
+      // duplicates, strays and a discarded BIOS family stay out of the count.
+      return { applied: true, added: pair.added };
     } finally {
       settleDeadline(guard);
       if (biosSelectionGuard === guard) biosSelectionGuard = null;
@@ -1123,16 +1126,17 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   /** Route a drop onto one row and refresh the derived UI. */
   async function dropIntoSlot(slot: RowSlot, files: File[]): Promise<void> {
     let applied = false;
-    let ignored = 0;
+    let added = 0;
     if (slot === 'rom') {
       const result = await selectRomFiles(files);
       if (result === null) return;
       applied = result;
+      added = result ? files.length : 0;
     } else {
       const result = await selectBiosFiles(files);
       if (result === null) return;
       applied = result.applied;
-      ignored = result.ignored;
+      added = result.added;
     }
     const completed = await withValidation((guard) =>
       runValidationSteps(guard, [
@@ -1144,7 +1148,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     // A tail that expired did not finish the check: do not claim the file was
     // added while the row asks the user to pick it again.
     if (!completed) return;
-    dropSummary.textContent = dropSummaryText(applied, ignored, files);
+    dropSummary.textContent = dropSummaryText(applied, added, files);
   }
 
   // Drag & drop is per row (ROM / BIOS). The BIOS row takes one zip or both CD

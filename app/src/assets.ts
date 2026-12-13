@@ -283,6 +283,12 @@ export interface BiosPair {
   ignored: File[];
   /** False when the new selection held no BIOS at all (only a stray file). */
   picked: boolean;
+  /**
+   * How many files from this pick landed in `main`/`aux`. Everything else in
+   * the pick (a stray, a duplicate, a discarded second main family) was not
+   * added and is what a drop summary must count.
+   */
+  added: number;
 }
 
 /** Classify a zip once per File object; the same files are re-routed often. */
@@ -392,18 +398,30 @@ export async function routeBiosFiles(
   const irrmaze = kinds.get('irrmaze') ?? null;
 
   const hasPicked = picked.size > 0;
+  let main: File | null = null;
+  let aux: File | null = null;
   if (front && neocdz) {
-    return { main: front, aux: neocdz, stray, ignored, picked: hasPicked };
+    main = front;
+    aux = neocdz;
+  } else if (front) {
+    main = front;
+    aux = irrmaze;
+  } else if (cart) {
+    main = cart;
+    aux = irrmaze;
+  } else if (neocdz) {
+    main = neocdz;
+    aux = irrmaze;
+  } else if (irrmaze) {
+    aux = irrmaze;
   }
-  if (front) return { main: front, aux: irrmaze, stray, ignored, picked: hasPicked };
-  if (cart) return { main: cart, aux: irrmaze, stray, ignored, picked: hasPicked };
-  if (neocdz) {
-    return { main: neocdz, aux: irrmaze, stray, ignored, picked: hasPicked };
-  }
-  if (irrmaze) {
-    return { main: null, aux: irrmaze, stray, ignored, picked: hasPicked };
-  }
-  return { main: null, aux: null, stray, ignored, picked: hasPicked };
+
+  // Count what actually landed in a slot. A stray, a duplicate and a picked
+  // file from a second main family that this pick discarded are not added.
+  const added = [...picked.values()].filter(
+    (file) => file === main || file === aux,
+  ).length;
+  return { main, aux, stray, ignored, picked: hasPicked, added };
 }
 
 /**

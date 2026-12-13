@@ -1,5 +1,9 @@
 # dependencies and build outputs
 node_modules/
+# Local worktrees link these in; a symlink is a file to git, so the directory
+# pattern above does not match it and a blanket `git add -A` would commit it.
+app/node_modules
+engine/node_modules
 dist/
 .tmp/
 build/

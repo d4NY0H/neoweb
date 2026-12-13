@@ -4,12 +4,14 @@
  * The Geolith core can boot Neo Geo CD images, but the wrapper's original
  * path staged them through miniz inside the wasm heap: the whole ZIP had to
  * fit in memory twice, miniz only decodes store/deflate, and a zip of a zip
- * (a very common BIOS repack) was silently mangled. Everything in this module
- * runs in JavaScript instead:
+ * (a very common BIOS repack) was silently mangled. A wrapper is now rejected
+ * with a clear member error instead. Everything in this module runs in
+ * JavaScript:
  *
- *  - `normalizeBiosZip()` unwraps nested BIOS zips and validates the member
- *    names the core expects for the selected CD system, before the bytes ever
- *    reach the core.
+ *  - `normalizeBiosZip()` validates the member names the core expects for the
+ *    selected CD system, before the bytes ever reach the core. It never opens
+ *    nested archives: a wrapper zip fails the member check with a clear
+ *    message, so flat MAME sets are required.
  *  - `extractDiscZipToFs()` streams `.cue`/`.bin` members straight into the
  *    Emscripten MEMFS chunk by chunk, so a 763 MB image costs one copy in the
  *    wasm heap, not two (plus the JS copy of the ZIP the caller already has).
@@ -227,7 +229,7 @@ export function zipEntryStream(
   );
 }
 
-/** Read one member fully into memory (used for nested BIOS zips, which are small). */
+/** Read one member fully into memory (cue sheets and other small members). */
 export async function readZipEntryBytes(zip: Uint8Array, entry: ZipEntry): Promise<Uint8Array> {
   const reader = zipEntryStream(zip, entry).getReader();
   const chunks: Uint8Array[] = [];
@@ -338,8 +340,6 @@ const CD_BIOS_ARCHIVE: Record<string, string> = {
   cdu: 'neocdz.zip',
 };
 
-const MAX_BIOS_UNWRAP_DEPTH = 3;
-
 function basename(path: string): string {
   const i = path.lastIndexOf('/');
   return i >= 0 ? path.slice(i + 1) : path;
@@ -348,58 +348,31 @@ function basename(path: string): string {
 /**
  * Prepare a BIOS archive for a Neo Geo CD system.
  *
- * Handles the common "zip inside a zip" repack by unwrapping until the central
- * directory directly contains the ROM files, then verifies that the members
- * the core will look for are present — so the failure is a clear message here
- * instead of a silent `load_bios = 0`.
+ * The archive must be a flat MAME set: it verifies that the members the core
+ * will look for are directly present — so the failure is a clear message here
+ * instead of a silent `load_bios = 0`. An unreadable archive (no central
+ * directory) is rejected rather than passed through.
  */
 export async function normalizeBiosZip(
   zip: Uint8Array,
   system: string,
   role: 'main' | 'aux' = 'main',
 ): Promise<Uint8Array> {
-  let bytes = zip;
-  for (let depth = 0; depth < MAX_BIOS_UNWRAP_DEPTH; depth++) {
-    let entries: ZipEntry[];
-    try {
-      entries = readZipEntries(bytes);
-    } catch (err) {
-      if (depth === 0) throw err;
-      throw new ZipFormatError(
-        `bios: the nested archive could not be read (${(err as Error).message})`,
-      );
-    }
-    const files = entries.filter((e) => !e.name.endsWith('/'));
-    const only = files.length === 1 ? files[0] : undefined;
-    if (only && /\.zip$/i.test(basename(only.name))) {
-      bytes = await readZipEntryBytes(bytes, only);
-      continue;
-    }
-    break;
-  }
-
   const expected =
     role === 'aux' ? ['000-lo.lo'] : (CD_BIOS_MEMBERS[system] ?? []);
-  if (!expected.length) return bytes;
+  if (!expected.length) return zip;
 
-  let names: string[];
-  try {
-    names = readZipEntries(bytes).map((e) => basename(e.name));
-  } catch {
-    return bytes; // not a zip we can inspect: let the core report it
-  }
+  const names = readZipEntries(zip).map((e) => basename(e.name));
   const missing = expected.filter((m) => !names.includes(m));
   if (missing.length) {
     const archive = role === 'aux' ? 'neocdz.zip' : (CD_BIOS_ARCHIVE[system] ?? 'neocd.zip');
     const unpacked = names.length ? `found: ${names.join(', ')}` : 'the archive has no files';
     throw new Error(
       `geolith: BIOS member(s) ${missing.join(', ')} missing for system "${system}" — ` +
-        `expected a MAME ${archive} that contains them (${unpacked}). ` +
-        'A zip that only contains another zip is unwrapped automatically; unpacked ' +
-        'ROM files must be re-zipped as a flat MAME set.',
+        `expected a MAME ${archive} that contains them (${unpacked}).`,
     );
   }
-  return bytes;
+  return zip;
 }
 
 /* --------------------------------------------------------- disc ingestion */

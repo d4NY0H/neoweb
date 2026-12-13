@@ -240,7 +240,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * The gradient period is one source row (picture height / visible rows), so
    * the line count stays at the frame's row count at any display size; it is
    * hidden when the row period would fall below two device pixels.
-   * Runs only on resize/toggle, never per frame.
+   * Runs only on resize/layout change/DPR change/toggle, never per frame.
    */
   function positionScanlines(): void {
     const stageRect = stage.getBoundingClientRect();
@@ -267,8 +267,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       intrinsicHeight,
       devicePixelRatio: window.devicePixelRatio || 1,
       // Below two device pixels per row the pattern reads as a grey veil, so
-      // hide the overlay. The preference stays on; a bigger picture brings it
-      // back on the next resize/observer pass.
+      // hide the overlay. The preference stays on; a bigger picture or a higher
+      // DPR brings it back on the next layout/DPR pass.
       enabled: showScanlines,
     });
     crt.style.left = `${layout.left}px`;
@@ -308,8 +308,23 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     positionScanlines();
   });
   canvasSizeObserver.observe(canvas, { attributeFilter: ['width', 'height'] });
-  // A DPR/monitor change can alter the device-pixel row period without a
-  // canvas layout change; a window resize is the only signal we get for it.
+  // A monitor or browser-zoom change alters devicePixelRatio without resizing
+  // the canvas, so the device-pixel row period can cross the hide threshold
+  // with no layout signal. The resolution query only matches the current ratio,
+  // so re-arm it for the new one after every change.
+  let dprQuery: MediaQueryList | null = null;
+  const onDprChange = (): void => {
+    armDprWatch();
+    positionScanlines();
+  };
+  function armDprWatch(): void {
+    dprQuery?.removeEventListener('change', onDprChange);
+    dprQuery = window.matchMedia(
+      `(resolution: ${window.devicePixelRatio || 1}dppx)`,
+    );
+    dprQuery.addEventListener('change', onDprChange);
+  }
+  armDprWatch();
   const onWindowResize = (): void => positionScanlines();
   window.addEventListener('resize', onWindowResize, { passive: true });
 
@@ -1043,6 +1058,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     poller.destroy();
     canvasResizeObserver.disconnect();
     canvasSizeObserver.disconnect();
+    dprQuery?.removeEventListener('change', onDprChange);
     window.removeEventListener('resize', onWindowResize);
     osd?.destroy();
     osd = null;

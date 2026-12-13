@@ -255,6 +255,84 @@ test('a duplicate same-role BIOS zip is noted and the drop summary counts files'
   );
 });
 
+test('a game dropped with a valid BIOS is noted and not counted as added', async () => {
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neogeo.zip', buffer: makeCartridgeBiosZip() },
+    { name: 'game.neo', buffer: makeNeoCartridge() },
+  ]);
+
+  // The row still explains the stray file, and the valid zip is applied.
+  await page.waitForFunction(
+    (needle) =>
+      document.querySelector('[data-status="bios"]')?.textContent.includes(needle),
+    'looks like a game, not a BIOS',
+  );
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 1 of 2 files',
+  );
+
+  assert.match(await statusText(page, 'bios'), /game\.neo/);
+  assert.equal(await statusTone(page, 'bios'), 'pending');
+});
+
+test('a BIOS with two game files reports one added of three', async () => {
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neogeo.zip', buffer: makeCartridgeBiosZip() },
+    { name: 'game1.neo', buffer: makeNeoCartridge() },
+    { name: 'game2.neo', buffer: makeNeoCartridge() },
+  ]);
+
+  // The router keeps only the first stray for the row note, but the summary
+  // must count every skipped file, not just the one it names.
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 1 of 3 files',
+  );
+
+  assert.match(await statusText(page, 'bios'), /game1\.neo/);
+  assert.equal(await statusTone(page, 'bios'), 'pending');
+});
+
+test('a cartridge and a CD BIOS from one pick count only the kept one', async () => {
+  // Both are usable BIOS families, but one pick can only keep one main family:
+  // the router keeps the CD front/top set and discards the cartridge zip.
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neogeo.zip', buffer: makeCartridgeBiosZip() },
+    {
+      name: 'neocd.zip',
+      buffer: makeZip([['front-sp1.bin', Buffer.alloc(0x20000)]]),
+    },
+  ]);
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 1 of 2 files',
+  );
+
+  const text = await statusText(page, 'bios');
+  assert.match(text, /neocd\.zip/);
+  assert.doesNotMatch(text, /neogeo\.zip/);
+});
+
+test('a lone game dropped on the BIOS row stays ignored, not added', async () => {
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'game.neo', buffer: makeNeoCartridge() },
+  ]);
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Ignored: game.neo',
+  );
+
+  assert.match(await statusText(page, 'bios'), /looks like a game, not a BIOS/);
+  assert.equal(await statusTone(page, 'bios'), 'pending');
+});
+
 test('a CD BIOS error clears when the system switches back to a cartridge', async () => {
   // A CD disc image selects a CD system; the cartridge BIOS zip is then
   // checked with the CD rules and fails the neocd.bin requirement.

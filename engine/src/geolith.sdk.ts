@@ -886,10 +886,10 @@ export async function load(
     );
   }
 
-  // CD BIOS archives are very often re-packed as a zip inside a zip, and the
-  // member names decide which core ROMs get loaded. Unwrap and validate them
-  // here, so a wrong archive fails with a precise message instead of a silent
-  // `load_bios = 0` inside the core.
+  // CD BIOS archives are often re-packed from MAME sets, and the member names
+  // decide which core ROMs get loaded. Validate them here, so a wrong archive
+  // fails with a precise message instead of a silent `load_bios = 0` inside the
+  // core.
   if (isCd) {
     biosBytes = await normalizeBiosZip(biosBytes, opts.system, 'main');
     if (bios2Bytes) bios2Bytes = await normalizeBiosZip(bios2Bytes, opts.system, 'aux');
