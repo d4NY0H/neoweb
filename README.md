@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.3.2**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.0**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -13,7 +13,7 @@ never uploaded. Only use dumps you are allowed to use.
 
 ## Why neoweb
 
-- **Nothing to install.** Open the page, pick your files, play.
+- **No install required to play.** Open the page, pick your files, play.
 - **Arcade, home console and CD** in one place: MVS, AES, Universe BIOS and the
   Neo Geo CD models.
 - **CD games on your phone.** Discs are streamed from your files, so even a full
@@ -93,6 +93,31 @@ per game (five games at most, oldest evicted); both close the menu on the tap,
 like **Reset game** — Save resumes the game at once, Load once the state has
 been applied (or the attempt has failed).
 
+## Install
+
+neoweb can be installed like an app. The installed copy runs the same page,
+opened in its own window without an address bar or browser toolbar; your files
+still stay on your device. Installing is a manual step — the app shows no
+install prompt of its own.
+
+- **iPhone and iPad:** open the page in Safari, tap **Share**, then **Add to
+  Home Screen**.
+- **Android:** in Chrome, open the ⋮ menu and choose **Install app**. **Add to
+  Home screen** only creates a Chrome shortcut that still opens in a browser
+  tab.
+- **Desktop:** use the install icon in the address bar of Chrome or Edge, or
+  **Install neoweb** in the browser menu.
+
+On iOS the installed app has its own browser storage: localStorage, IndexedDB
+and OPFS are neither copied from Safari nor shared with it, so save states, the
+memory card and settings start empty after installing and do not carry over
+between Safari and the installed app — pick one of the two for your saves.
+
+iOS gets its icon and name from the `apple-touch-icon` and
+`apple-mobile-web-app-*` meta tags, Android and desktop from the web app
+manifest. Nothing is cached yet, so an installed neoweb still needs a network
+connection when it starts.
+
 ## Browsers
 
 Current Safari (iOS, iPadOS, macOS), Chrome (Android, desktop) and other modern
@@ -102,7 +127,7 @@ on the first visit.
 
 On iPad, native fullscreen keeps a system exit button in the top-left corner;
 that is iPadOS chrome and the page cannot remove it. Install the app to the home
-screen for a chrome-free view.
+screen (see [Install](#install)) for a chrome-free view.
 
 ## Build it yourself
 
