@@ -1,7 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <rect x="0" y="0" width="512" height="512" rx="112" fill="#050506"/>
-  <g transform="translate(256 256) scale(1.172) translate(-256 -256)">
-      <path fill="#f4f4f6" d="M128 128 H192 V384 H128 Z M320 128 H384 V384 H320 Z M256 128 L256 160 L272 160 L272 192 L288 192 L288 224 L304 224 L304 256 L320 256 L320 288 L336 288 L336 320 L352 320 L352 352 L368 352 L368 384 L384 384 L320 384 L304 384 L304 352 L288 352 L288 320 L272 320 L272 288 L256 288 L256 256 L240 256 L240 224 L224 224 L224 192 L208 192 L208 160 L192 160 L192 128 Z"/>
-      <rect x="320" y="336" width="64" height="48" fill="#e0121a"/>
-    </g>
+  <rect x="237" y="228" width="38" height="82" fill="#f4f4f6"/>
+  <circle cx="256" cy="166" r="64" fill="#ff2a32"/>
+  <rect x="208" y="308" width="96" height="26" rx="5" fill="#3a3a48"/>
+  <rect x="217" y="317" width="78" height="17" rx="2" fill="#1d1d25"/>
+  <rect x="128" y="330" width="256" height="80" rx="25" fill="#3a3a48"/>
+  <rect x="137" y="339" width="238" height="62" rx="16" fill="#1d1d25"/>
 </svg>

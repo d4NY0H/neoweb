@@ -223,10 +223,19 @@ test('a 512 maskable icon is present and inside the safe circle', () => {
   // launcher mask can cut part of the mark off. Count the mark's colours in the
   // same pass: the ring and safe-circle checks alone pass on an all-background
   // image, so a blank regeneration must still fail here.
+  //
+  // The joystick's white shaft is a small part of the art: the current maskable
+  // icon measures 1.14 % white, 4.81 % red ball, 5.91 % base slab and 2.41 %
+  // rim. The bounds sit well below those numbers and an all-background image
+  // still fails every one of them.
   const INK = [0xf4, 0xf4, 0xf6].join();
-  const ACCENT = [0xe0, 0x12, 0x1a].join();
+  const ACCENT = [0xff, 0x2a, 0x32].join();
+  const BASE = [0x1d, 0x1d, 0x25].join();
+  const RIM = [0x3a, 0x3a, 0x48].join();
   let inkPixels = 0;
   let accentPixels = 0;
+  let basePixels = 0;
+  let rimPixels = 0;
   for (let y = 0; y < image.height; y += 1) {
     for (let x = 0; x < image.width; x += 1) {
       const [r, g, b] = pixel(image, x, y);
@@ -236,6 +245,8 @@ test('a 512 maskable icon is present and inside the safe circle', () => {
       const colour = [r, g, b].join();
       if (colour === INK) inkPixels += 1;
       else if (colour === ACCENT) accentPixels += 1;
+      else if (colour === BASE) basePixels += 1;
+      else if (colour === RIM) rimPixels += 1;
       const distance = Math.hypot(x + 0.5 - centre, y + 0.5 - centre);
       assert.ok(
         distance <= safeRadius,
@@ -248,12 +259,20 @@ test('a 512 maskable icon is present and inside the safe circle', () => {
 
   const total = image.width * image.height;
   assert.ok(
-    inkPixels > total * 0.05,
-    `${maskable[0].src}: only ${inkPixels} of ${total} pixels are the white mark — the icon looks blank`,
+    inkPixels > total * 0.004,
+    `${maskable[0].src}: only ${inkPixels} of ${total} pixels are the white shaft — the icon looks blank`,
   );
   assert.ok(
-    accentPixels > total * 0.005,
-    `${maskable[0].src}: only ${accentPixels} of ${total} pixels are the red accent`,
+    accentPixels > total * 0.015,
+    `${maskable[0].src}: only ${accentPixels} of ${total} pixels are the red ball`,
+  );
+  assert.ok(
+    basePixels > total * 0.02,
+    `${maskable[0].src}: only ${basePixels} of ${total} pixels are the base slab`,
+  );
+  assert.ok(
+    rimPixels > total * 0.005,
+    `${maskable[0].src}: only ${rimPixels} of ${total} pixels are the base rim`,
   );
 });
 
@@ -288,7 +307,8 @@ test('the Apple touch icon is square and opaque', () => {
     );
   }
 
-  // The mark itself must be there: background, white and red in one image.
+  // The mark itself must be there: background, shaft white, red ball, base and
+  // rim in one image.
   const colours = new Set();
   for (let y = 0; y < image.height; y += 1) {
     for (let x = 0; x < image.width; x += 1) {
@@ -298,7 +318,9 @@ test('the Apple touch icon is square and opaque', () => {
   for (const [name, rgb] of [
     ['background', BACKGROUND],
     ['white', [0xf4, 0xf4, 0xf6]],
-    ['red', [0xe0, 0x12, 0x1a]],
+    ['red', [0xff, 0x2a, 0x32]],
+    ['base', [0x1d, 0x1d, 0x25]],
+    ['rim', [0x3a, 0x3a, 0x48]],
   ]) {
     assert.ok(
       colours.has([...rgb, 0xff].join()),
@@ -325,13 +347,13 @@ test('the rounded any icons keep transparent corners', () => {
         `${src}: corner (${x}, ${y}) must be transparent outside the rounded square`,
       );
     }
-    // Centre of the left bar, opaque white: the mark is actually drawn.
-    const x = Math.floor(size * 0.3);
-    const y = Math.floor(size * 0.5);
+    // Middle of the white shaft, opaque white: the mark is actually drawn.
+    const x = Math.floor(size * 0.5);
+    const y = Math.floor(size * 0.53);
     assert.deepEqual(
       pixel(image, x, y),
       [0xf4, 0xf4, 0xf6, 0xff],
-      `${src}: expected the white mark at (${x}, ${y})`,
+      `${src}: expected the white shaft at (${x}, ${y})`,
     );
   }
 });
@@ -340,9 +362,11 @@ test('icon.svg is the vector source of the mark', () => {
   const svg = read('icons/icon.svg').toString('utf8');
   assert.match(svg, /<svg[^>]*viewBox="0 0 512 512"/);
   assert.match(svg, /fill="#050506"/, 'missing the background colour');
-  assert.match(svg, /fill="#f4f4f6"/, 'missing the white mark');
-  assert.match(svg, /fill="#e0121a"/, 'missing the red accent');
-  // No fonts, no embedded rasters, no gradients: the mark stays a path.
+  assert.match(svg, /fill="#f4f4f6"/, 'missing the white shaft');
+  assert.match(svg, /fill="#ff2a32"/, 'missing the red ball');
+  assert.match(svg, /fill="#1d1d25"/, 'missing the base slab');
+  assert.match(svg, /fill="#3a3a48"/, 'missing the base rim');
+  // No fonts, no embedded rasters, no gradients: the mark stays flat shapes.
   assert.doesNotMatch(svg, /<text\b|font-family|<image\b|Gradient/i);
 });
 
