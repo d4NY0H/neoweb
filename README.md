@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.3.1**.
+core compiled to WebAssembly. Current release: **neoweb v0.3.2**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -80,7 +80,11 @@ Touch controls appear on phones and tablets. Gamepads work out of the box.
 
 Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
 fullscreen, `` ` `` shows or hides the touch controls. With the touch controls
-hidden, a double-tap on the picture opens the menu. On MVS and Universe BIOS
+hidden, a double-tap on the picture opens the menu. On a gamepad, Start+Select
+opens the menu; the D-pad or left stick moves the highlight, A activates it, and
+B or Start closes it. In the menu the arrow keys move the highlight the same way
+and Enter or Space activate the focused entry. Disabled entries (Save/Load while
+busy or without a save) are skipped. On MVS and Universe BIOS
 hardware the touch **Select** button sends Select and inserts a credit, like the
 arcade Select/Coin button; on AES and the CD systems it sends Select only. The
 menu also resets the game (NVRAM, cartridge SRAM, memory card and CD saves are
@@ -95,6 +99,10 @@ Current Safari (iOS, iPadOS, macOS), Chrome (Android, desktop) and other modern
 browsers. CD games need a cross-origin isolated page for the worker engine; on
 GitHub Pages a small service worker takes care of that and reloads the page once
 on the first visit.
+
+On iPad, native fullscreen keeps a system exit button in the top-left corner;
+that is iPadOS chrome and the page cannot remove it. Install the app to the home
+screen for a chrome-free view.
 
 ## Build it yourself
 

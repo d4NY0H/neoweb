@@ -33,6 +33,11 @@ import {
 } from '../fullscreen';
 import type { AppState } from '../main';
 import { GamepadPoller } from '../player/gamepad';
+import {
+  menuMoveForKey,
+  nextMenuIndex,
+  type MenuMove,
+} from '../player/menu-nav';
 import { EngineInput } from '../player/input';
 import { buildVfsFromFiles, type DiscVfs } from '../player/cue-vfs';
 import { scanlineLayout } from '../player/scanline-layout';
@@ -165,7 +170,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             <button type="button" class="nw-menu__action nw-menu__action--danger" data-menu-action="close">Close game</button>
           </section>
 
-          <p class="nw-menu__hint">Esc / M toggles this menu · F fullscreen</p>
+          <p class="nw-menu__hint">Esc / M toggles this menu · F fullscreen<br>Gamepad: D-pad moves · A selects · B or Start closes</p>
         </div>
       </div>
 
@@ -233,6 +238,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let engineMode: 'worker' | 'main' = 'main';
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let previousFocus: HTMLElement | null = null;
+  /** The control that carries the gamepad highlight (`is-pad-focus`). */
+  let padFocused: HTMLElement | null = null;
   /** The audio watchdog reported a dead ring consumer (worker path only). */
   let audioStalled = false;
   /** Owner of the watchdog; null on the main-thread path, which has none. */
@@ -251,7 +258,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     {
       setGamepadState: (masks, sys) => engine?.setGamepadState(masks, sys),
     },
-    () => openMenu(),
+    () => openMenu(true),
+    {
+      move: (direction) => moveMenuFocus(direction, true),
+      activate: () => activateMenuFocus(),
+      close: () => closeMenu(),
+    },
   );
 
   // -------------------------------------------------------------- settings
@@ -400,7 +412,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (!engine || !booted || paused || closing) return;
     paused = true;
     input.releaseAll();
-    poller.stop();
+    // The poller keeps running: while the menu is up it drives navigation, and
+    // stopping it here used to strand a controller-only player. Menu mode sends
+    // no game masks; closePlayer()/the unmount still stop it outright.
     engine.pause();
     setStatus('PAUSED');
   }
@@ -431,7 +445,11 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     renderFps();
   }
 
-  function openMenu(): void {
+  /**
+   * Open the menu. `fromGamepad` applies the pad-only highlight class; the
+   * Start+Select combo uses it, keyboard/mouse opens rely on `:focus-visible`.
+   */
+  function openMenu(fromGamepad = false): void {
     if (disposed || closing || !booted || menuOpen) return;
     // The audio overlay is a modal decision; the menu must not stack on it and
     // offer a Resume that would silently bypass recovery. A recovery in flight
@@ -443,6 +461,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         ? document.activeElement
         : null;
     pauseGame();
+    // From here on the pad navigates the menu and stops feeding the game.
+    poller.setMenuMode(true);
     menu.hidden = false;
     playerElement.classList.add('is-menu-open');
     osd?.setMenuOpen(true);
@@ -450,7 +470,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // The record can appear or expire while the menu is closed; ask every time
     // it opens so Load is never stale.
     void refreshStateAvailability();
-    menu.querySelector<HTMLElement>('[data-menu-action="resume"]')?.focus();
+    const resume = menu.querySelector<HTMLElement>('[data-menu-action="resume"]');
+    resume?.focus();
+    if (fromGamepad) setPadFocus(resume);
   }
 
   /**
@@ -469,6 +491,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // their own reason.
     if (stateBusy && reason === 'user') return;
     menuOpen = false;
+    // Latch gamepad input until the pad is released: the button that activated
+    // this item (or closed the menu) must not fire in the game.
+    poller.setMenuMode(false);
+    setPadFocus(null);
     menu.hidden = true;
     playerElement.classList.remove('is-menu-open');
     osd?.setMenuOpen(false);
@@ -492,6 +518,70 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   function toggleMenu(): void {
     if (menuOpen) closeMenu();
     else openMenu();
+  }
+
+  // --------------------------------------------- menu focus (pad / keyboard)
+  /**
+   * Menu buttons in DOM order, disabled ones included: the pure index helper
+   * skips them. Read on every move, because availability changes while the
+   * menu is open (the async metadata refresh can enable Load, a state request
+   * disables Save/Load).
+   */
+  function menuControls(): HTMLButtonElement[] {
+    return Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not([hidden])'));
+  }
+
+  /**
+   * Highlight the gamepad-focused control. Browsers do not mark a focus ring
+   * as `:focus-visible` for a programmatic focus from the poller loop, so the
+   * class paints the same ring; pointer or keyboard interaction clears it.
+   */
+  function setPadFocus(element: HTMLElement | null): void {
+    if (padFocused === element) return;
+    padFocused?.classList.remove('is-pad-focus');
+    padFocused = element;
+    padFocused?.classList.add('is-pad-focus');
+  }
+
+  /** Move focus to the previous/next enabled control, wrapping at the ends. */
+  function moveMenuFocus(direction: MenuMove, fromGamepad: boolean): void {
+    if (!menuOpen) return;
+    const controls = menuControls();
+    const current = controls.indexOf(document.activeElement as HTMLButtonElement);
+    const index = nextMenuIndex(
+      controls.map((control) => !control.disabled),
+      current,
+      direction === 'next' ? 1 : -1,
+    );
+    if (index < 0) return;
+    const target = controls[index];
+    target.focus();
+    if (fromGamepad) setPadFocus(target);
+  }
+
+  /**
+   * Activate the focused control. With nothing focused (pointer interaction
+   * moved it out of the buttons) the first enabled control is focused instead,
+   * so a controller-only player can never be stuck without a target.
+   */
+  function activateMenuFocus(): void {
+    if (!menuOpen) return;
+    const controls = menuControls();
+    const focused = controls.find(
+      (control) => control === document.activeElement,
+    );
+    if (focused) {
+      if (!focused.disabled) focused.click();
+      return;
+    }
+    const index = nextMenuIndex(
+      controls.map((control) => !control.disabled),
+      -1,
+      1,
+    );
+    if (index < 0) return;
+    controls[index].focus();
+    setPadFocus(controls[index]);
   }
 
   /**
@@ -1040,16 +1130,29 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let menuBackdropPressed = false;
   menu.addEventListener('pointerdown', (event) => {
     menuBackdropPressed = event.target === menu;
+    // A pointer takes over from the gamepad highlight; the native focus ring
+    // (or the lack of one for a click) is the right feedback now.
+    setPadFocus(null);
   });
   menu.addEventListener('click', (event) => {
     if (event.target === menu && menuBackdropPressed) closeMenu();
     menuBackdropPressed = false;
   });
   menu.addEventListener('keydown', (event) => {
+    // Any key hands the highlight back to the keyboard focus ring.
+    setPadFocus(null);
     // Do not let Enter/Space activate the engine's Enter=Start alias while a
     // menu button is being keyboard-activated.
     if (event.code === 'Enter' || event.code === 'Space') {
       event.stopPropagation();
+    }
+    const move = menuMoveForKey(event.code);
+    if (move) {
+      // Same movement as the gamepad; the page must not scroll and the engine's
+      // key relay must not see the arrow while the menu has it.
+      event.preventDefault();
+      event.stopPropagation();
+      moveMenuFocus(move, false);
     }
     trapTabKey(event, menu);
   });

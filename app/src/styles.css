@@ -656,7 +656,11 @@ code {
 .nw-corner:focus-visible,
 .nw-tool:focus-visible,
 .nw-switch:focus-visible,
-.nw-menu__action:focus-visible {
+.nw-menu__action:focus-visible,
+/* The gamepad highlight: a programmatic focus from the poller loop is not
+   `:focus-visible`, so menu navigation paints the same ring explicitly. */
+.nw-switch.is-pad-focus,
+.nw-menu__action.is-pad-focus {
   outline: 3px solid #f6b900;
   outline-offset: 2px;
 }
