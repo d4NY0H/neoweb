@@ -132,7 +132,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       <div class="nw-menu" data-menu hidden>
         <div class="nw-menu__card" role="dialog" aria-modal="true" aria-labelledby="nw-menu-title">
           <header class="nw-menu__header">
-            <div>
+            <div class="nw-menu__heading">
               <p class="nw-menu__kicker">neoweb</p>
               <h2 class="nw-menu__title" id="nw-menu-title" data-menu-title>—</h2>
             </div>

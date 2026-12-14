@@ -845,6 +845,14 @@ code {
   text-transform: uppercase;
 }
 
+/* The title is nowrap, so this flex item must be allowed to shrink below its
+   min-content width; otherwise the header overflows the card and the title
+   cannot show its ellipsis. */
+.nw-menu__heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .nw-menu__title {
   margin: 0;
   overflow: hidden;

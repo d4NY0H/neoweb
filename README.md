@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.0**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.1**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -44,14 +44,20 @@ never uploaded. Only use dumps you are allowed to use.
 | CD game | the `.cue` **together with all its tracks** (`.bin`/`.img`, `.iso`, `.wav`, `.flac`), or one `.chd` |
 | BIOS | MAME-format zip, see below |
 
-| System | BIOS | Second BIOS |
+| System | BIOS zip and members | Second BIOS |
 |---|---|---|
-| MVS | `neogeo.zip` | |
-| Universe BIOS | `neogeo.zip` containing `uni-bios_4_0.rom` | |
-| AES | `aes.zip` | |
-| CDZ | `neocdz.zip` | |
-| CD front / top loader | `neocd.zip` | `neocdz.zip` |
-| The Irritating Maze | `neogeo.zip` | `irrmaze.zip` |
+| Universe BIOS | `neogeo.zip` — `uni-bios_4_0.rom`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
+| MVS (US) | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
+| AES (US) | `aes.zip` — `neo-epo.bin`, `000-lo.lo` | |
+| CD front loader | `neocd.zip` — `front-sp1.bin` | `neocdz.zip` — `000-lo.lo` |
+| CD top loader | `neocd.zip` — `top-sp1.bin` | `neocdz.zip` — `000-lo.lo` |
+| CDZ | `neocdz.zip` — `neocd.bin`, `000-lo.lo` | |
+| CD Universe BIOS | `neocdz.zip` — `uni-bioscd33.rom`, `000-lo.lo` | |
+| The Irritating Maze | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` (same as MVS) | `irrmaze.zip` — `236-bios.sp1` |
+
+neoweb always runs the US region, so the MVS and AES cartridge sets are the US
+ones (`sp-u2.sp1`, `neo-epo.bin`). The Universe BIOS must be version 4.0: the
+core loads `uni-bios_4_0.rom` by name, and another version is not supported.
 
 Zipped disc images have to be unpacked first. A `.chd` is the most convenient
 CD format: one file and much smaller (`chdman createcd -i game.cue -o game.chd`).

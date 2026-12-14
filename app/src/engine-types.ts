@@ -49,15 +49,15 @@ export const SYSTEM_LABELS: Readonly<Record<GeolithSystem, string>> = {
   cdu: 'CD Universe BIOS (experimental)',
 };
 
-/** Which MAME BIOS zip the selected system expects. */
+/** Which MAME BIOS archive and members the selected system expects. */
 export const SYSTEM_BIOS_HINTS: Readonly<Record<GeolithSystem, string>> = {
-  uni: 'neogeo.zip containing the Universe BIOS (uni-bios_4_0.rom)',
-  mvs: 'neogeo.zip',
-  aes: 'aes.zip',
-  cdf: 'neocd.zip as the BIOS, plus neocdz.zip as the second BIOS',
-  cdt: 'neocd.zip as the BIOS, plus neocdz.zip as the second BIOS',
-  cdz: 'neocdz.zip',
-  cdu: 'neocdz.zip',
+  uni: 'neogeo.zip with uni-bios_4_0.rom, 000-lo.lo, sfix.sfix and sm1.sm1 (Universe BIOS 4.0 only; other versions are not supported)',
+  mvs: 'neogeo.zip with sp-u2.sp1, 000-lo.lo, sfix.sfix and sm1.sm1 (US region)',
+  aes: 'aes.zip with neo-epo.bin and 000-lo.lo (US region)',
+  cdf: 'neocd.zip with front-sp1.bin, plus neocdz.zip with 000-lo.lo',
+  cdt: 'neocd.zip with top-sp1.bin, plus neocdz.zip with 000-lo.lo',
+  cdz: 'neocdz.zip with neocd.bin and 000-lo.lo',
+  cdu: 'neocdz.zip with uni-bioscd33.rom and 000-lo.lo',
 };
 
 export interface GeolithOptions {

@@ -35,6 +35,7 @@ import {
   watchConsole,
 } from './helpers.mjs';
 import { APP_VERSION, GEOLITH_VERSION } from '../../src/version.ts';
+import { SYSTEM_BIOS_HINTS } from '../../src/engine-types.ts';
 
 let browser;
 let context;
@@ -418,4 +419,34 @@ test('an unknown BIOS zip is red on a cartridge system', async () => {
     'true',
   );
   assert.equal(new URL(page.url()).hash, '');
+});
+
+test('switching Hardware shows the matching BIOS archive and members', async () => {
+  const hint = page.locator('[data-bios-hint]');
+
+  for (const system of [
+    'uni',
+    'mvs',
+    'aes',
+    'cdf',
+    'cdt',
+    'cdz',
+    'cdu',
+  ]) {
+    await page.selectOption('#system-select', system);
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector('[data-bios-hint]')?.textContent === expected,
+      `BIOS expected: ${SYSTEM_BIOS_HINTS[system]}.`,
+    );
+    assert.equal(
+      await hint.textContent(),
+      `BIOS expected: ${SYSTEM_BIOS_HINTS[system]}.`,
+    );
+  }
+
+  // The Universe BIOS must warn about the version on the page, not only in the
+  // unit test.
+  await page.selectOption('#system-select', 'uni');
+  assert.match(await hint.textContent(), /other versions are not supported/);
 });
