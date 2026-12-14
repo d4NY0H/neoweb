@@ -484,7 +484,10 @@ code {
    landscape the canvas spans all three columns so the picture always fills the
    available height; the OSD then sits over the outer edges of the letterbox,
    or over the picture itself on screens narrower than picture + rails. In
-   portrait the picture stays above the bottom band. */
+   portrait the picture stays above the controls, and the pad/face clusters are
+   centred at 75 % of the player height (clamped above the pills on very short
+   screens). Landscape clusters sit at 58 % of the height rather than dead
+   centre; only a fine pointer (desktop) keeps the exact 50 % centring. */
 
 .nw-player {
   --nw-bg-2: #050506;
@@ -1156,12 +1159,30 @@ code {
 }
 
 @media (orientation: portrait) {
+  /* Thumb reach: both clusters are centred at 75 % of the player height instead
+     of sitting at the bottom. The clamp keeps their bottom 72 px above the
+     player edge, 16 px clear of the Select/Start pill band (pills start at
+     100% - 56px), and only binds on very short portrait screens. */
+  .nw-pad {
+    top: min(75%, calc(100% - 72px - var(--nw-pad) / 2));
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+
+  .nw-face {
+    top: min(75%, calc(100% - 72px - var(--nw-face-cluster) / 2));
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+
   .nw-canvas {
     align-self: start;
     justify-self: center;
     width: calc(100% - 2 * var(--nw-edge));
     height: auto;
     margin-top: 12px;
+    /* Conservative reserve: pad diameter plus the bottom band. It only binds on
+       short screens, where the clamped clusters sit well below it. */
     max-width: calc(
       (100dvh - var(--nw-pad) - var(--nw-bottom-h) - 60px) * 304 / 224
     );
@@ -1199,15 +1220,20 @@ code {
     --nw-face-gap: 8px;
   }
 
+  /* Thumb-reach default: the clusters sit slightly below the vertical middle
+     (58 %), not on it. The clamp keeps their bottom 8 px above the Select/Start
+     pill band (16 px offset + 44 px height + 8 px air) on very short landscape
+     viewports, where 58 % would push them into the pills. The (pointer: fine)
+     block below keeps desktop at 50 %. */
   .nw-pad {
-    top: 50%;
+    top: min(58%, calc(100% - 68px - var(--nw-pad) / 2));
     bottom: auto;
     left: calc((var(--nw-rail-l) - var(--nw-pad)) / 2);
     transform: translateY(-50%);
   }
 
   .nw-face {
-    top: 50%;
+    top: min(58%, calc(100% - 68px - var(--nw-face-cluster) / 2));
     right: calc((var(--nw-rail-r) - var(--nw-face-cluster)) / 2);
     bottom: auto;
     transform: translateY(-50%);
@@ -1252,7 +1278,9 @@ code {
   }
 }
 
-/* Desktop starts clean; the options menu is opened from the keyboard. */
+/* Desktop starts clean; the options menu is opened from the keyboard. Being
+   last and more specific, these rules also override the 58 % thumb-reach
+   position from the landscape block: a mouse player stays at 50 %. */
 @media (pointer: fine) and (hover: hover) {
   .nw-player {
     --nw-edge: 24px;

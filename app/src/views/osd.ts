@@ -7,8 +7,11 @@
  * the bottom-right corner and a small utility cluster (fullscreen, menu).
  * Closing the game lives in the options menu, not beside the controls, so it
  * cannot be hit by accident. The controls live in reserved rails (landscape)
- * or the bottom band (portrait); in landscape the picture uses the full height,
- * so the rails may overlap its outer edges.
+ * or over the lower part of the picture (portrait); in landscape the picture
+ * uses the full height, so the rails may overlap its outer edges. Portrait
+ * clusters are centred at 75 % of the player height (clamped above the pills on
+ * very short screens), and landscape clusters sit at 58 % of the height instead
+ * of dead centre; a fine pointer (desktop) stays centred.
  *
  * Select does double duty on coin-operated hardware. Coin is a real system
  * input (REG_STATUS_A), separate from the joystick's Select bit
