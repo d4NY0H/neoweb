@@ -13,9 +13,30 @@
       content="neoweb — a Neo Geo AES/MVS/CD emulator, powered by Geolith, that runs entirely in your browser."
     />
     <title>neoweb — Neo Geo in the browser</title>
+    <!--
+      Install assets. Every URL is relative: the build is served from a
+      subpath (GitHub Pages project page), and `base: './'` in vite.config.ts
+      keeps the rest of the shell relative too. The PNG favicon is a fallback
+      for browsers without SVG favicon support.
+    -->
+    <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+    <link
+      rel="icon"
+      href="./icons/icon-192.png"
+      type="image/png"
+      sizes="192x192"
+    />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="neoweb" />
+    <!-- Conservative: the app draws below a black status bar. `black-translucent`
+         would need safe-area insets across the whole layout. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <!-- Avoid a white flash before the stylesheet/JS loads. -->
     <style>html{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;background:#050506}</style>
-    <script type="module" crossorigin src="./assets/index-D9DcIB8E.js"></script>
+    <script type="module" crossorigin src="./assets/index-C4ZPIX7s.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-Bv8O0pmp.css">
   </head>
   <body>
