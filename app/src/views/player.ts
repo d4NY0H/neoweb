@@ -3,7 +3,7 @@
  *
  * There is no persistent chrome bar: the stage fills the viewport and all
  * session/display actions live in the on-screen controls (fullscreen, menu)
- * plus the options menu, which also holds Reset console and Close game. On
+ * plus the options menu, which also holds Reset game and Close game. On
  * touch devices the controls sit in reserved rails (landscape) or the bottom
  * band (portrait); in landscape the picture uses the full stage height, so the
  * rails may overlap its outer edges. The options menu is a transient dialog
@@ -160,7 +160,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             <p class="nw-menu__hint nw-menu__hint--state" id="nw-state-hint" data-state-hint hidden></p>
             <div class="nw-menu__row">
               <button type="button" class="nw-menu__action" data-menu-action="fullscreen">Fullscreen</button>
-              <button type="button" class="nw-menu__action" data-menu-action="reset">Reset console</button>
+              <button type="button" class="nw-menu__action" data-menu-action="reset">Reset game</button>
             </div>
             <button type="button" class="nw-menu__action nw-menu__action--danger" data-menu-action="close">Close game</button>
           </section>
@@ -453,24 +453,40 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     menu.querySelector<HTMLElement>('[data-menu-action="resume"]')?.focus();
   }
 
-  function closeMenu(): void {
+  /**
+   * Close the menu and restore focus. `reason` decides what happens to the
+   * pause: a user-initiated close waits for an in-flight state request to
+   * settle, while the two state actions close at once. Load additionally keeps
+   * the game paused, because its state may only be applied and then resumed —
+   * never followed by frames of the live state (see `loadStateNow`).
+   */
+  function closeMenu(reason: 'user' | 'save' | 'load' = 'user'): void {
     if (!menuOpen) return;
-    // A second Enter must not resume the game while a save/load is in flight;
-    // the menu stays open until the request settles.
-    if (stateBusy) return;
+    // A user-initiated close (Esc/M, Resume, backdrop) must not resume the game
+    // while a save/load is in flight. The menu can only be open at that point
+    // when it was reopened after a state action closed it, and the reopened
+    // menu shows both state actions disabled; the actions themselves close with
+    // their own reason.
+    if (stateBusy && reason === 'user') return;
     menuOpen = false;
     menu.hidden = true;
     playerElement.classList.remove('is-menu-open');
     osd?.setMenuOpen(false);
-    if (!closing) resumeGame();
+    if (!closing && reason !== 'load') resumeGame();
     // The sound path died while the menu was up (unreachable in practice: the
     // menu suspends the context): do not resume, show the recovery overlay.
     syncAudioOverlay();
-    if (previousFocus && document.contains(previousFocus)) {
-      previousFocus.focus();
-    } else {
-      playerElement.focus();
-    }
+    // `<body>`/`<html>` are the edge case where nothing in the player held focus
+    // when the menu opened. Neither is a usable restore target, so fall back to
+    // the player instead of dropping keyboard focus out of it.
+    const restore =
+      previousFocus &&
+      previousFocus !== document.body &&
+      previousFocus !== document.documentElement &&
+      document.contains(previousFocus)
+        ? previousFocus
+        : null;
+    (restore ?? playerElement).focus();
   }
 
   function toggleMenu(): void {
@@ -594,6 +610,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     loadStateAction.disabled = true;
   }
 
+  /**
+   * True when a state action can start, so a stray click cannot close the menu
+   * (and resume the game) without a request behind it. Save is disabled only by
+   * an in-flight request or a missing boot; Load additionally waits for a
+   * compatible record (`loadStateReady`), which the disabled button already
+   * enforces.
+   */
+  function stateActionReady(): boolean {
+    return Boolean(engine) && booted && !stateBusy && stateFingerprint() !== null;
+  }
+
   async function saveStateNow(): Promise<void> {
     const fingerprint = stateFingerprint();
     if (!engine || !booted || stateBusy || !fingerprint) return;
@@ -650,7 +677,15 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       if (!disposed) showToast(stateActionError(error, 'load'));
     } finally {
       stateBusy = false;
-      if (!disposed) await refreshStateAvailability();
+      if (!disposed) {
+        // The menu closed on the tap but the game stayed paused, so no frame of
+        // the live state could run between the tap and the applied state (or the
+        // error). Resume now, unless the player reopened the menu while the
+        // request was in flight; resumeGame() still honours closing and a dead
+        // audio consumer.
+        if (!menuOpen) resumeGame();
+        await refreshStateAvailability();
+      }
     }
   }
 
@@ -1065,10 +1100,22 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           resetGame();
           break;
         case 'state-save':
-          void saveStateNow();
+          // Start the request before closing: the engine call posts to the
+          // worker before its first await, so the save is queued ahead of the
+          // resumed frames. Then close in this same task, exactly like Reset.
+          if (stateActionReady()) {
+            void saveStateNow();
+            closeMenu('save');
+          }
           break;
         case 'state-load':
-          void loadStateNow();
+          // The menu closes at once, but the game stays paused until the state
+          // has been applied: the record is read asynchronously, so resumed
+          // frames would otherwise run the live state first.
+          if (stateActionReady()) {
+            void loadStateNow();
+            closeMenu('load');
+          }
           break;
         case 'close':
           if (!stateBusy) void closePlayer();

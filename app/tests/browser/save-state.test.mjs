@@ -5,6 +5,9 @@
  * then drives the Session menu like a user: Save writes one IndexedDB record and
  * toasts, Load replays it, a record written by another core version is refused
  * and kept, and a blocked IndexedDB degrades to a clear toast without crashing.
+ * Both state actions close the menu on the tap, like Reset. Save resumes the
+ * game at once and finishes in the background; Load stays paused until the
+ * record has been applied, so no frame runs the live state first.
  */
 
 import assert from 'node:assert/strict';
@@ -82,6 +85,44 @@ async function waitForToast(text) {
     },
     text,
     { timeout: 20000 },
+  );
+}
+
+/** Wait for the toast to clear, so the next action's toast is unambiguous. */
+async function waitForToastHidden() {
+  await page.waitForFunction(
+    () => document.querySelector('[data-toast]')?.hidden === true,
+    undefined,
+    { timeout: 20000 },
+  );
+}
+
+/** Player status text (LOADING, RUNNING, PAUSED, …). */
+function status() {
+  return page.locator('[data-player] [data-status]').textContent();
+}
+
+/** Where focus landed after a close: inside the player, never on <body>. */
+function readFocus() {
+  return page.evaluate(() => ({
+    onBody: document.activeElement === document.body,
+    inMenu: Boolean(document.activeElement?.closest('[data-menu]')),
+    inPlayer: Boolean(document.activeElement?.closest('[data-player]')),
+  }));
+}
+
+/** Activate a Session action; the menu must close in the same task. */
+async function activateAndClose(action) {
+  await page.locator(`[data-menu-action="${action}"]`).click();
+  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+}
+
+/** The reopened menu has refreshed availability and enables Load. */
+async function waitForLoadEnabled() {
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-menu-action="state-load"]')?.disabled ===
+      false,
   );
 }
 
@@ -228,15 +269,18 @@ test('Save writes one record and Load replays it without an error', async () => 
   assert.match(await hint().textContent(), /No save state for this game yet/);
 
   const before = Date.now();
-  await page.locator('[data-menu-action="state-save"]').click();
-  await waitForToast('State saved');
+  await activateAndClose('state-save');
 
-  // Disabling the clicked button must not drop focus to <body>.
-  const focusAfterSave = await page.evaluate(() => ({
-    action: document.activeElement?.getAttribute('data-menu-action'),
-    insideMenu: Boolean(document.activeElement?.closest('[data-menu]')),
-  }));
-  assert.deepEqual(focusAfterSave, { action: 'resume', insideMenu: true });
+  // Save closes the menu and resumes the game at once, like Reset. Focus must
+  // come back to the player, not drop to <body>.
+  assert.equal(await status(), 'RUNNING');
+  assert.deepEqual(await readFocus(), {
+    onBody: false,
+    inMenu: false,
+    inPlayer: true,
+  });
+
+  await waitForToast('State saved');
 
   const records = await readRecords();
   assert.equal(records.length, 1, 'exactly one record per game');
@@ -261,34 +305,33 @@ test('Save writes one record and Load replays it without an error', async () => 
     savedAt: record.savedAt,
   });
 
-  // Save enables Load immediately and clears the hint.
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-menu-action="state-load"]')?.disabled ===
-      false,
-  );
+  // The reopened menu sees the new record: Load is enabled and the hint gone.
+  await openMenu();
+  await waitForLoadEnabled();
   assert.equal(await hint().isVisible(), false);
 
-  // Saving again replaces the same record instead of adding one.
-  await page.locator('[data-menu-action="state-save"]').click();
+  // Saving again replaces the same record instead of adding one. Wait for the
+  // first toast to clear first, so the second one proves the new request ran.
+  await waitForToastHidden();
+  await activateAndClose('state-save');
   await waitForToast('State saved');
   assert.equal((await readRecords()).length, 1);
   assert.equal((await readMetas()).length, 1);
 
-  await loadButton().click();
+  // Load closes the menu too, keeps focus in the player, and resumes the game
+  // once the state has been applied.
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  assert.deepEqual(await readFocus(), {
+    onBody: false,
+    inMenu: false,
+    inPlayer: true,
+  });
   await waitForToast('State loaded');
-  const focusAfterLoad = await page.evaluate(() => ({
-    action: document.activeElement?.getAttribute('data-menu-action'),
-    insideMenu: Boolean(document.activeElement?.closest('[data-menu]')),
-  }));
-  assert.deepEqual(focusAfterLoad, { action: 'resume', insideMenu: true });
-  // The menu (and the paused game) stay put across both actions.
-  assert.equal(await page.locator('[data-menu]').isVisible(), true);
-  assert.equal(await page.locator('[data-player] [data-status]').textContent(), 'PAUSED');
-
-  // Closing the menu resumes the game normally after a load.
-  await closeMenu();
-  assert.equal(await page.locator('[data-player] [data-status]').textContent(), 'RUNNING');
+  assert.equal(await status(), 'RUNNING');
+  // The menu is still closed after the request settled.
+  assert.equal(await page.locator('[data-menu]').isVisible(), false);
 });
 
 test('Load is disabled when this game has no save', async () => {
@@ -328,31 +371,135 @@ test('Load is disabled when this game has no save', async () => {
   );
 });
 
-test('a second Enter does not resume the game while a state request is busy', async () => {
+test('Save closes the menu at once and the game resumes during the request', async () => {
   await page.goto(`${baseUrl}/`);
   await chooseSyntheticCartridge();
   await bootToPlayer();
   await openMenu();
 
-  // One task: Save sets the busy guard synchronously, then Resume is activated
-  // before the state request can settle.
-  const menuHidden = await page.evaluate(() => {
+  // One task: the click starts the request and closes the menu before the
+  // browser can paint, exactly like Reset. Nothing waits for the request.
+  const immediate = await page.evaluate(() => {
     document.querySelector('[data-menu-action="state-save"]').click();
-    document.querySelector('[data-menu-action="resume"]').click();
-    return document.querySelector('[data-menu]').hidden;
+    return {
+      menuHidden: document.querySelector('[data-menu]').hidden,
+      status: document.querySelector('[data-player] [data-status]').textContent,
+      onBody: document.activeElement === document.body,
+      inPlayer: Boolean(document.activeElement?.closest('[data-player]')),
+    };
   });
-  assert.equal(menuHidden, false, 'the menu must stay open while saving');
-
-  await waitForToast('State saved');
-  assert.equal(await page.locator('[data-menu]').isVisible(), true);
   assert.equal(
-    await page.locator('[data-player] [data-status]').textContent(),
-    'PAUSED',
+    immediate.menuHidden,
+    true,
+    'the menu must close in the same task as the click',
   );
+  assert.equal(immediate.status, 'RUNNING', 'the game must resume at once');
+  assert.equal(immediate.onBody, false, 'focus must not drop to <body>');
+  assert.equal(immediate.inPlayer, true, 'focus stays in the player');
 
-  // Once settled, Resume works again.
-  await page.locator('[data-menu-action="resume"]').click();
+  // The request still completes while the game runs; the menu stays closed.
+  await waitForToast('State saved');
+  assert.equal((await readRecords()).length, 1);
+  assert.equal(await page.locator('[data-menu]').isVisible(), false);
+  assert.equal(await status(), 'RUNNING');
+
+  // A later manual close is ordinary: Escape pauses and opens the menu, Resume
+  // closes it and resumes, and the saved record is still offered afterwards.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  assert.equal(await status(), 'PAUSED');
+  await activateAndClose('resume');
+  assert.equal(await status(), 'RUNNING');
+
+  await openMenu();
+  await waitForLoadEnabled();
+  await closeMenu();
+  assert.equal(await status(), 'RUNNING');
+});
+
+test('Load closes the menu at once but stays paused until the state is applied', async () => {
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge();
+  await bootToPlayer();
+
+  // The record this load will apply.
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  await openMenu();
+  await waitForLoadEnabled();
+
+  // One task: the click closes the menu, but the game must not resume while the
+  // record is still being read from IndexedDB — resumed frames would run the
+  // live state first and then jump to the loaded one.
+  const immediate = await page.evaluate(() => {
+    document.querySelector('[data-menu-action="state-load"]').click();
+    return {
+      menuHidden: document.querySelector('[data-menu]').hidden,
+      status: document.querySelector('[data-player] [data-status]').textContent,
+      onBody: document.activeElement === document.body,
+      inPlayer: Boolean(document.activeElement?.closest('[data-player]')),
+    };
+  });
+  assert.equal(
+    immediate.menuHidden,
+    true,
+    'the menu must close in the same task as the click',
+  );
+  assert.equal(
+    immediate.status,
+    'PAUSED',
+    'the game must not resume before the state is applied',
+  );
+  assert.equal(immediate.onBody, false, 'focus must not drop to <body>');
+  assert.equal(immediate.inPlayer, true, 'focus stays in the player');
+
+  await waitForToast('State loaded');
+  assert.equal(await status(), 'RUNNING', 'the game resumes after the load');
+  assert.equal((await readRecords()).length, 1, 'Load does not write a record');
+});
+
+test('a user close waits while a state request is in flight', async () => {
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge();
+  await bootToPlayer();
+  await openMenu();
+
+  // The request is asynchronous, so a single task can close the menu on Save,
+  // reopen it from the OSD menu control and try to close it again while
+  // `stateBusy` is still true. A trusted Escape needs a separate task, which
+  // would race the settle; the OSD control goes through the same toggleMenu
+  // path the keyboard uses.
+  const attempt = await page.evaluate(() => {
+    const menu = document.querySelector('[data-menu]');
+    document.querySelector('[data-menu-action="state-save"]').click();
+    const closedOnSave = menu.hidden;
+    document.querySelector('[data-osd] [data-osd-action="menu"]').click();
+    const reopened = !menu.hidden;
+    document.querySelector('[data-menu-action="resume"]').click();
+    return {
+      closedOnSave,
+      reopened,
+      stillOpen: !menu.hidden,
+      status: document.querySelector('[data-player] [data-status]').textContent,
+    };
+  });
+  assert.equal(attempt.closedOnSave, true, 'Save closes the menu');
+  assert.equal(attempt.reopened, true, 'the OSD menu control opens the menu');
+  assert.equal(
+    attempt.stillOpen,
+    true,
+    'a user close must not resume under the in-flight request',
+  );
+  assert.equal(attempt.status, 'PAUSED', 'the game must stay paused');
+
+  // The save still completes, and once it has settled Escape closes the menu
+  // and resumes the game.
+  await waitForToast('State saved');
+  await page.keyboard.press('Escape');
   await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+  assert.equal(await status(), 'RUNNING');
+  assert.equal((await readRecords()).length, 1);
 });
 
 test('opening the menu reads metadata, not state bytes', async () => {
@@ -372,8 +519,10 @@ test('opening the menu reads metadata, not state bytes', async () => {
   await chooseSyntheticCartridge();
   await bootToPlayer();
   await openMenu();
-  await page.locator('[data-menu-action="state-save"]').click();
+  await activateAndClose('state-save');
   await waitForToast('State saved');
+  // The settle refresh reads metadata too; wait for it so the buffer below only
+  // records what opening the menu reads.
   await page.waitForFunction(
     () =>
       document.querySelector('[data-menu-action="state-load"]')?.disabled ===
@@ -383,7 +532,6 @@ test('opening the menu reads metadata, not state bytes', async () => {
     window.__idbGets = [];
   });
 
-  await closeMenu();
   await openMenu();
   await page.waitForFunction(() => window.__idbGets.includes('meta'));
   const reads = await page.evaluate(() => window.__idbGets);
@@ -400,22 +548,29 @@ test('a save from another core version is refused and kept', async () => {
   await chooseSyntheticCartridge();
   await bootToPlayer();
   await openMenu();
-  await page.locator('[data-menu-action="state-save"]').click();
+  await activateAndClose('state-save');
   await waitForToast('State saved');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-menu-action="state-load"]')?.disabled ===
+      false,
+  );
 
   const [record] = await readMetas();
   const older = '0.5.0';
+
+  // Open the menu first: its refresh reads the current core version and enables
+  // Load. Rewriting the record under the open menu is what the click must
+  // re-check, instead of sending incompatible bytes to the worker.
+  await openMenu();
+  await waitForLoadEnabled();
   await rewriteCoreVersion(record.fingerprint, older);
 
-  // Load is still enabled from the refresh that ran before the rewrite, so a
-  // click now must hit the re-check and toast the refusal instead of sending
-  // incompatible bytes to the worker.
-  await loadButton().click();
+  await activateAndClose('state-load');
   await waitForToast('kept and cannot be loaded');
   assert.equal((await readMetas())[0].coreVersion, older);
   assert.equal((await readRecords())[0].coreVersion, older);
 
-  await closeMenu();
   await openMenu();
   // The menu refreshes availability asynchronously; wait for the refusal to
   // land instead of reading the previous game's state.
@@ -459,8 +614,12 @@ test('a sixth game evicts the oldest save', async () => {
   );
   assert.equal((await readMetas()).length, 5);
 
-  await page.locator('[data-menu-action="state-save"]').click();
+  // The save closes the menu like Reset; reopening it offers the new record.
+  await activateAndClose('state-save');
   await waitForToast('State saved');
+  await openMenu();
+  await waitForLoadEnabled();
+  await closeMenu();
 
   const metas = await readMetas();
   const records = await readRecords();
@@ -516,9 +675,11 @@ test('a legacy v1 database upgrades in place', async () => {
   await chooseSyntheticCartridge();
   await bootToPlayer();
   await openMenu();
-  await page.locator('[data-menu-action="state-save"]').click();
+  await activateAndClose('state-save');
   await waitForToast('State saved');
-  await loadButton().click();
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
   await waitForToast('State loaded');
 
   const metas = await readMetas();
@@ -551,11 +712,37 @@ test('a blocked IndexedDB is reported without crashing the player', async () => 
   assert.equal(await loadButton().isDisabled(), true);
   assert.match(await hint().textContent(), /Save states are unavailable/);
 
-  await page.locator('[data-menu-action="state-save"]').click();
+  await activateAndClose('state-save');
   await waitForToast('Save states are unavailable');
 
-  // The engine survived the storage failure and the menu still works.
-  assert.equal(await page.locator('[data-menu]').isVisible(), true);
+  // The save closed the menu and resumed the game, and the storage failure did
+  // not take the player down: the menu still opens and still reports it.
+  assert.equal(await page.locator('[data-menu]').isVisible(), false);
+  assert.equal(await status(), 'RUNNING');
+  await openMenu();
+  assert.equal(await loadButton().isDisabled(), true);
+  assert.match(await hint().textContent(), /Save states are unavailable/);
   await closeMenu();
-  assert.equal(await page.locator('[data-player] [data-status]').textContent(), 'RUNNING');
+  assert.equal(await status(), 'RUNNING');
+});
+
+test('the Session reset action is labelled Reset game and still closes the menu', async () => {
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge();
+  await bootToPlayer();
+  await openMenu();
+
+  const labels = await page.evaluate(() => ({
+    reset: document.querySelector('[data-menu-action="reset"]')?.textContent?.trim(),
+    // The MVS is arcade hardware, not a console: no label may say otherwise.
+    mentionsConsole: document
+      .querySelector('[data-menu]')
+      ?.textContent?.includes('Reset console'),
+  }));
+  assert.equal(labels.reset, 'Reset game');
+  assert.equal(labels.mentionsConsole, false);
+
+  // Reset is unchanged: it closes the menu and resumes the game.
+  await activateAndClose('reset');
+  assert.equal(await status(), 'RUNNING');
 });

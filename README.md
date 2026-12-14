@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.3.0**.
+core compiled to WebAssembly. Current release: **neoweb v0.3.1**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -83,9 +83,11 @@ fullscreen, `` ` `` shows or hides the touch controls. With the touch controls
 hidden, a double-tap on the picture opens the menu. On MVS and Universe BIOS
 hardware the touch **Select** button sends Select and inserts a credit, like the
 arcade Select/Coin button; on AES and the CD systems it sends Select only. The
-menu also resets the console (NVRAM, cartridge SRAM, memory card and CD saves are
+menu also resets the game (NVRAM, cartridge SRAM, memory card and CD saves are
 kept). The menu's **Save state** / **Load state** entries keep one quick state
-per game (five games at most, oldest evicted).
+per game (five games at most, oldest evicted); both close the menu on the tap,
+like **Reset game** — Save resumes the game at once, Load once the state has
+been applied (or the attempt has failed).
 
 ## Browsers
 
