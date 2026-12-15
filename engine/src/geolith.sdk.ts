@@ -48,6 +48,10 @@ type GeolithModule = {
   _geowasm_disc_unzip(ptr: number, size: number): number;
   _geowasm_disc_open_auto(): number;
   _geowasm_disc_open_vfs(cuepath: number): number;
+  _geowasm_cd_set_speed_hack(enabled: number): void;
+  _geowasm_cd_sector_decoded(): number;
+  _geowasm_cd_clear_sector_decoded(): void;
+  _geowasm_clear_frame(): void;
   _geowasm_vfs_install(): void;
   _geowasm_vfs_uninstall(): void;
   _geowasm_reset(hard: number): void;
@@ -130,6 +134,18 @@ export type GeolithEngineInstance = EngineInstance & {
     presenter: GeolithPresenterKind;
     /** True when the `desynchronized` context attribute was honoured. */
     desynchronized: boolean;
+    /** Effective options that actually reached the SDK (cdu/cartridge forced off). */
+    coreOptions: {
+      cdSkipLoading: boolean;
+      cdSpeedHack: boolean;
+      overclock: boolean;
+    };
+    /** CD loading-skip state machine telemetry. */
+    cdSkip: {
+      active: boolean;
+      frames: number;
+      aborted: boolean;
+    };
     vfs: {
       reads: number;
       bytes: number;
@@ -1066,7 +1082,18 @@ export async function load(
   mod._geowasm_set_memcard(opts.memcard ? 1 : 0, opts.memcardWriteProtect ? 1 : 0);
   mod._geowasm_set_palette(opts.rawPalette ? 1 : 0);
   mod._geowasm_set_adpcm_wrap(opts.adpcmWrap ? 1 : 0);
-  mod._geowasm_set_overclock(opts.overclock ? 1 : 0);
+  // Effective options are booleans (same strict check as the CD flags below)
+  // so the stats report exactly what reached the core.
+  const overclock = opts.overclock === true;
+  mod._geowasm_set_overclock(overclock ? 1 : 0);
+
+  // Effective CD options. Never rely on the app to enforce the system/cdu
+  // rules: the SDK forces them here and the shim guards cdu as well. The
+  // speed hack must be set before any disc open (geo_cd_postload patches the
+  // BIOS there).
+  const cdSpeedHack = isCd && opts.system !== 'cdu' && opts.cdSpeedHack === true;
+  const cdSkipAvailable = isCd && opts.cdSkipLoading === true;
+  mod._geowasm_cd_set_speed_hack(cdSpeedHack ? 1 : 0);
 
   const biosPtr = heapAlloc(mod, biosBytes);
   const biosOk = mod._geowasm_load_bios(biosPtr, biosBytes.length);
@@ -1419,8 +1446,98 @@ export async function load(
   let lastProgressMs = 0;
   let stalled = false;
 
+  // -------------------------------------------------------- CD skip loading
+  // Fast-forward CD loading in bounded per-tick slices. Mirrors libretro's
+  // retro_run(): once a frame decoded a CD data sector, blank the frame, skip
+  // rendering, and run frames until 20 consecutive idle frames. Keeping the
+  // work in the SDK frame loop means the worker and ?engine=main paths share
+  // the same state machine, and the 6 ms slice keeps pause/menu/reset
+  // responsive during long loads.
+  const CD_SKIP_IDLE_FRAMES = 20;
+  const CD_SKIP_BUDGET_MS = 6;
+  const CD_SKIP_MAX_FRAMES = 3600;
+  const CD_SKIP_COOLDOWN_FRAMES = 300;
+  const cdSkip = { active: false, idle: 0, frames: 0, cooldown: 0, aborted: false };
+
+  const resetCdSkip = (): void => {
+    if (!cdSkipAvailable) return;
+    // Clear skip_render unconditionally: a loaded state may carry it even
+    // when the JS skip machine is idle.
+    mod._geowasm_skip_render(0);
+    cdSkip.active = false;
+    cdSkip.idle = 0;
+    cdSkip.frames = 0;
+    cdSkip.cooldown = 0;
+    cdSkip.aborted = false;
+    mod._geowasm_cd_clear_sector_decoded();
+  };
+
+  const finishCdSkip = (aborted: boolean): void => {
+    if (!cdSkipAvailable) return;
+    mod._geowasm_skip_render(0);
+    mod._geowasm_cd_clear_sector_decoded();
+    cdSkip.active = false;
+    cdSkip.idle = 0;
+    cdSkip.frames = 0;
+    cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
+    cdSkip.aborted = aborted;
+  };
+
+  // Returns true when this displayed slot was consumed by skipping/blank.
+  const runCdSkipSlot = (deadline: number): boolean => {
+    if (!cdSkipAvailable) return false;
+    if (!cdSkip.active) {
+      if (cdSkip.cooldown > 0) {
+        cdSkip.cooldown--;
+        return false;
+      }
+      if (mod._geowasm_cd_sector_decoded() === 0) return false;
+      mod._geowasm_clear_frame();
+      mod._geowasm_skip_render(1);
+      cdSkip.active = true;
+      cdSkip.idle = 0;
+      cdSkip.frames = 0;
+      cdSkip.aborted = false;
+    }
+    // Always run at least one fast-forward frame on the tick that starts the
+    // skip; fast-forward audio is discarded (libretro emits only the final
+    // normal frame's audio buffer).
+    do {
+      mod._geowasm_cd_clear_sector_decoded();
+      mod._geowasm_exec();
+      cdSkip.frames++;
+      const decoded = mod._geowasm_cd_sector_decoded() !== 0;
+      cdSkip.idle = decoded ? 0 : cdSkip.idle + 1;
+      if (cdSkip.idle >= CD_SKIP_IDLE_FRAMES) {
+        finishCdSkip(false);
+        return false;
+      }
+      if (cdSkip.frames >= CD_SKIP_MAX_FRAMES) {
+        finishCdSkip(true);
+        return false;
+      }
+    } while (performance.now() < deadline);
+    return true;
+  };
+
   const runFrames = (count: number): void => {
+    // One shared budget per displayed tick so catch-up count=2 cannot spend
+    // 2 x CD_SKIP_BUDGET_MS in a single tick.
+    const deadline = performance.now() + CD_SKIP_BUDGET_MS;
+    const silenceSamples = Math.round(sampleRate / framerate) * 2;
     for (let i = 0; i < count; i++) {
+      if (runCdSkipSlot(deadline)) {
+        // Keep the audio clock/ring fed while a multi-tick skip is in
+        // progress: one fresh frame of silence per displayed slot.
+        if (audioCtx.state === 'running') {
+          const silence = new Int16Array(silenceSamples);
+          sink.port.postMessage(silence, [silence.buffer]);
+          enqueuedFrames += silenceSamples >> 1;
+        }
+        fpsCount++;
+        continue;
+      }
+      if (cdSkipAvailable) mod._geowasm_cd_clear_sector_decoded();
       mod._geowasm_skip_render(i < count - 1 ? 1 : 0);
       const samps = mod._geowasm_exec();
       if (samps > 0 && audioCtx.state === 'running') {
@@ -1592,6 +1709,7 @@ export async function load(
       startLoop();
     },
     reset() {
+      resetCdSkip();
       mod._geowasm_reset(1);
     },
     setInput,
@@ -1629,6 +1747,16 @@ export async function load(
         p1VirtualMask: virtMasks[0],
         presenter: presenterKind,
         desynchronized: presenterDesynchronized,
+        coreOptions: {
+          cdSkipLoading: cdSkipAvailable,
+          cdSpeedHack,
+          overclock,
+        },
+        cdSkip: {
+          active: cdSkip.active,
+          frames: cdSkip.frames,
+          aborted: cdSkip.aborted,
+        },
         vfs: (() => {
           const host = (globalThis as { __neowebVfs?: VfsHost }).__neowebVfs;
           return host
@@ -1658,6 +1786,9 @@ export async function load(
       const ok = mod._geowasm_state_load(ptr);
       mod._free(ptr);
       if (!ok) throw new Error('geolith: failed to load state');
+      // A state saved mid-skip carries the core's sector_decoded/skip_render
+      // flags; clear both so the restored game cannot snap into a stale skip.
+      resetCdSkip();
     },
     async screenshot(): Promise<Blob> {
       renderFrame();
@@ -1686,6 +1817,7 @@ export async function load(
     destroy() {
       running = false;
       paused = false;
+      resetCdSkip();
       if (rafId) hostCancelRaf(rafId);
       rafId = 0;
       if (persistTimer) clearInterval(persistTimer);

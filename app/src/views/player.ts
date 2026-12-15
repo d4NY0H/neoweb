@@ -31,6 +31,7 @@ import {
   onFullscreenChange,
   toggleFullscreen,
 } from '../fullscreen';
+import { effectiveCoreOptions } from '../core-options';
 import type { AppState } from '../main';
 import { GamepadPoller } from '../player/gamepad';
 import {
@@ -1524,10 +1525,14 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         new URLSearchParams(location.search).get('log') === 'debug'
           ? ('debug' as const)
           : undefined;
+      const coreOptions = effectiveCoreOptions(state.coreOptions, state.system);
       const options = {
         system: state.system,
         region: 'us' as const,
         gamepads: false,
+        cdSkipLoading: coreOptions.cdSkipLoading,
+        cdSpeedHack: coreOptions.cdSpeedHack,
+        overclock: coreOptions.overclock,
         ...(debugLog ? { logLevel: debugLog } : {}),
       };
 

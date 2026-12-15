@@ -478,6 +478,115 @@ code {
   font-weight: 700;
 }
 
+/* Core options: collapsed <details> panel at the bottom of the landing page. */
+.core-options {
+  margin-top: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgba(22, 22, 28, 0.92), rgba(13, 13, 17, 0.92));
+  box-shadow: var(--shadow-panel);
+}
+
+.core-options-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 clamp(16px, 2.5vw, 28px);
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  list-style: none;
+  cursor: pointer;
+}
+
+.core-options-summary::-webkit-details-marker {
+  display: none;
+}
+
+.core-options-summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms;
+}
+
+.core-options[open] .core-options-summary::before {
+  transform: rotate(45deg);
+}
+
+.core-options-summary:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 2px;
+  border-radius: var(--radius-lg);
+}
+
+.core-options-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+  padding: 0 clamp(16px, 2.5vw, 28px) clamp(16px, 2.5vw, 24px);
+}
+
+@media (min-width: 720px) {
+  .core-options-body {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.6fr);
+  }
+}
+
+.core-options-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.core-options-heading {
+  margin: 0 0 4px;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.core-options-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.core-options .nw-switch {
+  min-height: 44px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.core-options .nw-switch:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.core-options .nw-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.core-options-note {
+  margin: 0 0 var(--space-2);
+  padding-left: 2px;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
 /* ----------------------------------------------------------------- player */
 /* No persistent chrome bar: the stage fills the viewport and every action
    lives in the OSD (rails/bottom band) or the transient options menu. In
@@ -903,8 +1012,8 @@ code {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--nw-text);
-  font-family: var(--nw-font-ui);
+  color: var(--nw-text, var(--text));
+  font-family: var(--nw-font-ui, var(--font-sans));
   font-size: 14px;
   text-align: left;
   cursor: pointer;
@@ -915,7 +1024,7 @@ code {
   flex: 0 0 auto;
   width: 40px;
   height: 22px;
-  border: 1px solid var(--nw-line);
+  border: 1px solid var(--nw-line, var(--border));
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   transition: background 150ms;

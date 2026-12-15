@@ -22,6 +22,14 @@ import {
   type AssetSlot,
 } from '../assets';
 import {
+  CORE_OPTION_LABELS,
+  coreSwitchDisabled,
+  effectiveCoreOptions,
+  isCdOptionAvailable,
+  writeCoreOptions,
+  type CoreOptions,
+} from '../core-options';
+import {
   GEOLITH_SYSTEMS,
   isCdSystem,
   SYSTEM_BIOS_HINTS,
@@ -241,6 +249,60 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
           </p>
         </section>
       </div>
+
+      <details class="core-options" data-core-options>
+        <summary class="core-options-summary">${escapeHtml(CORE_OPTION_LABELS.title)}</summary>
+        <div class="core-options-body">
+          <section class="core-options-group" data-core-group="cd" aria-labelledby="core-options-cd-heading">
+            <h2 class="core-options-heading" id="core-options-cd-heading">${escapeHtml(CORE_OPTION_LABELS.cdGroup)}</h2>
+            <div class="core-options-row">
+              <button
+                type="button"
+                class="nw-switch core-switch"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="core-options-cd-skip-note"
+                data-core-switch="cdSkipLoading"
+              >
+                <span>${escapeHtml(CORE_OPTION_LABELS.cdSkipLoading)}</span>
+                <span class="nw-switch__track" aria-hidden="true"></span>
+              </button>
+              <p class="core-options-note" id="core-options-cd-skip-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
+            </div>
+            <div class="core-options-row">
+              <button
+                type="button"
+                class="nw-switch core-switch"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="core-options-cd-speed-note"
+                data-core-switch="cdSpeedHack"
+              >
+                <span>${escapeHtml(CORE_OPTION_LABELS.cdSpeedHack)}</span>
+                <span class="nw-switch__track" aria-hidden="true"></span>
+              </button>
+              <p class="core-options-note" id="core-options-cd-speed-note" data-core-cdu-note>${escapeHtml(CORE_OPTION_LABELS.cdSpeedHackNote)}</p>
+            </div>
+          </section>
+          <section class="core-options-group" data-core-group="hacks" aria-labelledby="core-options-hacks-heading">
+            <h2 class="core-options-heading" id="core-options-hacks-heading">${escapeHtml(CORE_OPTION_LABELS.hacksGroup)}</h2>
+            <div class="core-options-row">
+              <button
+                type="button"
+                class="nw-switch core-switch"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="core-options-overclock-note"
+                data-core-switch="overclock"
+              >
+                <span>${escapeHtml(CORE_OPTION_LABELS.overclock)}</span>
+                <span class="nw-switch__track" aria-hidden="true"></span>
+              </button>
+              <p class="core-options-note" id="core-options-overclock-note">${escapeHtml(CORE_OPTION_LABELS.overclockNote)}</p>
+            </div>
+          </section>
+        </div>
+      </details>
     </section>
   `;
 
@@ -256,6 +318,16 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   const biosHint = query<HTMLParagraphElement>('[data-bios-hint]');
   const biosDetails = query<HTMLDetailsElement>('[data-bios-details]');
   const biosDetailsBody = query<HTMLElement>('[data-bios-details-body]');
+  const coreOptionsDetails = query<HTMLDetailsElement>('[data-core-options]');
+  const coreOptionsCdGroup = query<HTMLElement>('[data-core-group="cd"]');
+  coreOptionsDetails.open = false;
+  const coreSwitches: Record<keyof CoreOptions, HTMLButtonElement> = {
+    cdSkipLoading: query<HTMLButtonElement>(
+      '[data-core-switch="cdSkipLoading"]',
+    ),
+    cdSpeedHack: query<HTMLButtonElement>('[data-core-switch="cdSpeedHack"]'),
+    overclock: query<HTMLButtonElement>('[data-core-switch="overclock"]'),
+  };
 
   const inputs = {} as Record<RowSlot, HTMLInputElement>;
   const pickButtons = {} as Record<RowSlot, HTMLButtonElement>;
@@ -327,10 +399,24 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   systemSelect.value = state.system;
   updateSystemUi();
 
+  function updateCoreOptionsUi(): void {
+    const effective = effectiveCoreOptions(state.coreOptions, state.system);
+    coreOptionsCdGroup.hidden = !isCdOptionAvailable(state.system);
+    for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
+      const control = coreSwitches[key];
+      control.disabled = coreSwitchDisabled(key, state.system);
+      const checked = String(effective[key]);
+      if (control.getAttribute('aria-checked') !== checked) {
+        control.setAttribute('aria-checked', checked);
+      }
+    }
+  }
+
   function updateSystemUi(): void {
     const text = discNoteText(isDiscKind(slotKinds.rom), isCdSystem(state.system));
     if (discNote.textContent !== text) discNote.textContent = text;
     biosHint.textContent = `BIOS expected: ${SYSTEM_BIOS_HINTS[state.system]}.`;
+    updateCoreOptionsUi();
     updateMarks();
   }
 
@@ -1167,6 +1253,16 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       row.classList.remove('is-dragover');
       const files = [...(event.dataTransfer?.files ?? [])];
       if (files.length) void dropIntoSlot(slot, files);
+    });
+  }
+
+  for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
+    coreSwitches[key].addEventListener('click', () => {
+      const control = coreSwitches[key];
+      if (control.disabled) return;
+      state.coreOptions[key] = !state.coreOptions[key];
+      updateCoreOptionsUi();
+      writeCoreOptions(state.coreOptions);
     });
   }
 

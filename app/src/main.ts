@@ -1,6 +1,7 @@
 import './styles.css';
 
 import type { SelectedFiles } from './assets';
+import { readCoreOptions, type CoreOptions } from './core-options';
 import { ensureCrossOriginIsolation } from './isolation';
 import type { GeolithEngine, GeolithSystem } from './engine-types';
 import { renderLanding } from './views/landing';
@@ -14,6 +15,7 @@ import { renderPlayer } from './views/player';
 export interface AppState {
   files: SelectedFiles;
   system: GeolithSystem;
+  coreOptions: CoreOptions;
   engine: GeolithEngine | null;
   audioContext: AudioContext | null;
 }
@@ -21,6 +23,7 @@ export interface AppState {
 export const appState: AppState = {
   files: { rom: null, bios: null, bios2: null, disc: [] },
   system: 'uni',
+  coreOptions: readCoreOptions(),
   engine: null,
   audioContext: null,
 };

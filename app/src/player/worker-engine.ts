@@ -11,7 +11,7 @@ import engineWorkerUrl from './engine-worker.ts?worker&url';
 import type {
   GeolithEngine,
   GeolithEngineEvent,
-  GeolithSystem,
+  GeolithOptions,
 } from '../engine-types';
 import { startRingAudio, replaceRingSink, reopenRingAudio } from './audio-ring';
 import type { RingAudio } from './audio-ring';
@@ -49,7 +49,7 @@ export interface WorkerEngineConfig {
   presentation?: 'offscreen' | 'main';
   /** Present-path hint passed to the SDK (`?renderer=`, A/B runs). */
   renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
-  options: { system: GeolithSystem; region: 'us' };
+  options: GeolithOptions;
   storageNamespace?: string;
   onEvent: (event: GeolithEngineEvent) => void;
   onError: (error: Error) => void;
