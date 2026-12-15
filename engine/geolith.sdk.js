@@ -1,5 +1,5 @@
 import { manifest } from './geolith.manifest.js';
-import { extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js';
+import { decideCdAuxBios, extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js';
 import { paceAudioClock } from './geolith.pacer.js';
 import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js';
 export { manifest };
@@ -603,17 +603,26 @@ export async function load(config) {
     // to detect it. Same test the shim uses to idle the coin 3/4 status bits.
     const isMvsHw = opts.system === 'mvs' || (opts.system === 'uni' && opts.unihw === 'mvs');
     let bios2Bytes = toUint8(assets?.bios2);
-    if (isCd && (opts.system === 'cdf' || opts.system === 'cdt') && !bios2Bytes) {
-        throw new Error('geolith: the CD front/top loaders also need assets.bios2 = neocdz.zip (supplies 000-lo.lo)');
-    }
     // CD BIOS archives are often re-packed from MAME sets, and the member names
     // decide which core ROMs get loaded. Validate them here, so a wrong archive
     // fails with a precise message instead of a silent `load_bios = 0` inside the
     // core.
     if (isCd) {
         biosBytes = await normalizeBiosZip(biosBytes, opts.system, 'main');
-        if (bios2Bytes)
+        if (opts.system === 'cdf' || opts.system === 'cdt') {
+            // A current MAME neocd.zip already contains 000-lo.lo, which the core's
+            // main BIOS loader extracts. Old sets omit it and need a second
+            // neocdz.zip as the aux BIOS to supply it.
+            const plan = decideCdAuxBios(opts.system, biosBytes, !!bios2Bytes);
+            if (!plan.ok)
+                throw new Error(plan.message);
+            if (bios2Bytes) {
+                bios2Bytes = await normalizeBiosZip(bios2Bytes, opts.system, 'aux');
+            }
+        }
+        else if (bios2Bytes) {
             bios2Bytes = await normalizeBiosZip(bios2Bytes, opts.system, 'aux');
+        }
     }
     // Visible crop: the LSPC's active picture is 320x240 at y=16 inside a
     // 320x264 buffer; masking `m` pixels per edge yields the standard
@@ -774,7 +783,9 @@ export async function load(config) {
     }
     let neoFlags = 0;
     if (isCd) {
-        // CD front/top loaders take 000-lo.lo from the auxiliary neocdz.zip.
+        // CD front/top loaders use the auxiliary neocdz.zip when one was supplied
+        // (old MAME sets whose neocd.zip lacks 000-lo.lo, or an explicit second
+        // BIOS); a current neocd.zip already supplies 000-lo.lo through main.
         if (bios2Bytes && (opts.system === 'cdf' || opts.system === 'cdt')) {
             const auxPtr = heapAlloc(mod, bios2Bytes);
             const auxOk = mod._geowasm_load_bios_aux(auxPtr, bios2Bytes.length);
@@ -1140,6 +1151,13 @@ export async function load(config) {
     // enters the 300-frame cooldown instead of starting another skip.
     // Cooldowns decrement on normal frames; a normal load completion has no
     // cooldown so it can resume skipping after a gap without a 5 s stall.
+    //
+    // Skip state transitions are reported once through `onEvent`:
+    // `{ type: 'cd-skip', active: true }` when a skip starts and
+    // `{ type: 'cd-skip', active: false, frames, aborted }` when an active skip
+    // ends (idle completion, rolling-budget cap, pump error, or
+    // reset/loadState/destroy). Pausing only suspends the pump, so it does not
+    // end the skip and emits nothing.
     const CD_SKIP_IDLE_FRAMES = 30;
     const CD_SKIP_SLICE_MS = 6;
     const CD_SKIP_MAX_FRAMES = 3600;
@@ -1159,6 +1177,8 @@ export async function load(config) {
     const resetCdSkip = () => {
         if (!cdSkipAvailable)
             return;
+        const wasActive = cdSkip.active;
+        const frames = cdSkip.frames;
         // Clear skip_render unconditionally: a loaded state may carry it even
         // when the JS skip machine is idle.
         mod._geowasm_skip_render(0);
@@ -1170,10 +1190,20 @@ export async function load(config) {
         cdSkip.skippedFrames = 0;
         cdSkip.calmFrames = 0;
         mod._geowasm_cd_clear_sector_decoded();
+        if (wasActive) {
+            emit({
+                type: 'cd-skip',
+                active: false,
+                frames,
+                aborted: true,
+            });
+        }
     };
     const finishCdSkip = (aborted) => {
         if (!cdSkipAvailable)
             return;
+        const wasActive = cdSkip.active;
+        const frames = cdSkip.frames;
         mod._geowasm_skip_render(0);
         mod._geowasm_cd_clear_sector_decoded();
         cdSkip.active = false;
@@ -1181,6 +1211,14 @@ export async function load(config) {
         cdSkip.frames = 0;
         cdSkip.cooldown = aborted ? CD_SKIP_COOLDOWN_FRAMES : 0;
         cdSkip.aborted = aborted;
+        if (wasActive) {
+            emit({
+                type: 'cd-skip',
+                active: false,
+                frames,
+                aborted,
+            });
+        }
     };
     const abortCdSkipOnError = (error) => {
         skipPumpScheduled = false;
@@ -1188,6 +1226,8 @@ export async function load(config) {
             clearTimeout(skipPumpTimer);
             skipPumpTimer = null;
         }
+        const wasActive = cdSkip.active;
+        const frames = cdSkip.frames;
         if (cdSkipAvailable) {
             try {
                 mod._geowasm_skip_render(0);
@@ -1207,6 +1247,14 @@ export async function load(config) {
         cdSkip.frames = 0;
         cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
         cdSkip.aborted = true;
+        if (wasActive) {
+            emit({
+                type: 'cd-skip',
+                active: false,
+                frames,
+                aborted: true,
+            });
+        }
         const failure = error instanceof Error ? error : new Error(String(error));
         emit({ type: 'error', error: failure });
         console.error('geolith: CD skip pump failed', failure);
@@ -1281,6 +1329,7 @@ export async function load(config) {
         cdSkip.frames = 0;
         cdSkip.aborted = false;
         cdSkip.calmFrames = 0;
+        emit({ type: 'cd-skip', active: true });
         scheduleCdSkipPump();
         return true;
     };
