@@ -1,0 +1,82 @@
+diff --git a/src/geo_cd.c b/src/geo_cd.c
+--- a/src/geo_cd.c
++++ b/src/geo_cd.c
+@@ -1950,8 +1950,21 @@
+ 
+ int geo_cd_sector_decoded_this_frame(void) {
+     return sector_decoded_this_frame;
++}
++
++int geo_cd_vector_table_is_cart(void) {
++    return vectable != 0;
+ }
+ 
++// Game-start gate — Program RAM vectors must be selected and at least two
++// Program RAM vector-table entries (out of initial PC + exception/interrupt
++// vectors) must point into Program RAM. See geo_cd_game_started_pred() in
++// geo_cd.h for the vector-table details and caveat. Both vectable and pram are
++// serialized in save states.
++int geo_cd_game_started(void) {
++    return geo_cd_game_started_pred(vectable, pram);
++}
++
+ void geo_cd_clear_sector_decoded(void) {
+     sector_decoded_this_frame = 0;
+ }
+diff --git a/src/geo_cd.h b/src/geo_cd.h
+--- a/src/geo_cd.h
++++ b/src/geo_cd.h
+@@ -69,8 +69,52 @@
+ void geo_cd_set_speed_hack(int enabled);
+ void geo_cd_set_dma_len_limit(int enabled);
+ 
+-// Loading skip — returns 1 if a CD sector was decoded this frame
++// Loading fast-forward support — returns 1 if a CD sector was decoded this
++// frame, 1 if the Program RAM vector table is selected, or 1 once the game's
++// vector table is active in Program RAM.
+ int geo_cd_sector_decoded_this_frame(void);
+ void geo_cd_clear_sector_decoded(void);
++int geo_cd_vector_table_is_cart(void);
++int geo_cd_game_started(void);
+ 
++/* Game-start vector-table check (pure, static inline so the host test can
++   compile the shipped logic directly).
++   The CDZ/Uni BIOS copies its own vector table into Program RAM and switches
++   `vectable` to 1 on the first boot frame, so `vectable` alone cannot tell
++   boot/CD-player phases from a launched game. The vector table is 32 big-endian
++   32-bit entries at Program RAM offset 0: +0x00 initial SP (always a PRAM
++   pointer, ignored), +0x04 initial PC, +0x08..+0x7C exception/interrupt
++   vectors. BIOS boot and CD-player vectors point into BIOS ROM (>= 0xC00000);
++   once a game is launched its table points most entries into Program RAM
++   (< 2 MiB). Require at least two sampled PRAM code pointers so a single stale
++   or unusual slot cannot trigger early, while a table that leaves some vectors
++   on shared BIOS ROM handlers still counts. */
++#define GEO_CD_PRAM_SIZE 0x200000u
++
++static inline uint32_t geo_cd_vector_at(const uint8_t *pram, unsigned offset) {
++    return ((uint32_t)pram[offset] << 24) |
++        ((uint32_t)pram[offset + 1] << 16) |
++        ((uint32_t)pram[offset + 2] << 8) |
++        (uint32_t)pram[offset + 3];
++}
++
++static inline int geo_cd_vector_is_pram(const uint8_t *pram, unsigned offset) {
++    const uint32_t v = geo_cd_vector_at(pram, offset);
++    return v >= 0x80u && v < GEO_CD_PRAM_SIZE;
++}
++
++static inline int geo_cd_game_vectors_active(const uint8_t *pram) {
++    int hits = 0;
++    for (unsigned offset = 0x04; offset < 0x80; offset += 4) {
++        if (geo_cd_vector_is_pram(pram, offset) && ++hits >= 2)
++            return 1;
++    }
++    return 0;
++}
++
++static inline int geo_cd_game_started_pred(uint8_t vectable,
++    const uint8_t *pram) {
++    return vectable != 0 && geo_cd_game_vectors_active(pram);
++}
++
+ #endif

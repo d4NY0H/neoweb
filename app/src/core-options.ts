@@ -29,9 +29,9 @@ export const CORE_OPTION_LABELS = {
   title: 'Core options',
   cdGroup: 'CD',
   hacksGroup: 'Hacks',
-  cdSkipLoading: 'Skip CD loading (experimental)',
+  cdSkipLoading: 'Fast CD loading (experimental)',
   cdSkipLoadingNote:
-    'Fast-forwards CD loading screens to skip them in a fraction of the normal time. Experimental: may also trigger on streamed data during play.',
+    'Fast-forwards in-game CD loading screens once the game has started, with loading progress still visible at high speed. Experimental: may also trigger on streamed data during play.',
   overclock: 'Overclock (hack)',
   overclockNote:
     'Hack: disables the 68K clock divider. Timing changes and some games may run too fast or glitch.',
@@ -129,8 +129,8 @@ export function writeCoreOptions(
 
 /**
  * The single effective mapping shared by the landing display and the engine
- * boot: non-CD systems force CD loading skip off; overclock passes through
- * unchanged. All CD systems, including `cdu`, support the skip.
+ * boot: non-CD systems force CD loading fast-forward off; overclock passes
+ * through unchanged. All CD systems, including `cdu`, support the option.
  */
 export function effectiveCoreOptions(
   options: CoreOptions,
@@ -144,8 +144,8 @@ export function effectiveCoreOptions(
 }
 
 /**
- * Whether a switch must render disabled for the given system. The CD loading
- * skip is disabled for cartridge systems (where the group is hidden too);
+ * Whether a switch must render disabled for the given system. Fast CD loading
+ * is disabled for cartridge systems (where the group is hidden too);
  * overclock is always available.
  */
 export function coreSwitchDisabled(

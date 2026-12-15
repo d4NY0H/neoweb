@@ -262,13 +262,13 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
                 class="nw-switch core-switch"
                 role="switch"
                 aria-checked="false"
-                aria-describedby="core-options-cd-skip-note"
+                aria-describedby="core-options-cd-fast-note"
                 data-core-switch="cdSkipLoading"
               >
                 <span>${escapeHtml(CORE_OPTION_LABELS.cdSkipLoading)}</span>
                 <span class="nw-switch__track" aria-hidden="true"></span>
               </button>
-              <p class="core-options-note" id="core-options-cd-skip-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
+              <p class="core-options-note" id="core-options-cd-fast-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
             </div>
           </section>
           <section class="core-options-group" data-core-group="hacks" aria-labelledby="core-options-hacks-heading">

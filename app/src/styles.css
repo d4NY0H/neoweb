@@ -1108,10 +1108,8 @@ code {
   text-align: left;
 }
 
-/* Shared hint/toast snackbar styling. The persistent CD skip status snackbar
-   uses the exact same top-center slot and visual rules as the transient hint. */
-.nw-toast,
-.nw-skip-badge {
+/* Shared hint/toast snackbar styling. */
+.nw-toast {
   position: absolute;
   top: 12px;
   left: 50%;
@@ -1125,28 +1123,6 @@ code {
   font-size: 14px;
   text-align: center;
   transform: translateX(-50%);
-}
-
-/* Non-interactive status snackbar while the CD loading skip runs. Hidden while
-   a menu or modal overlay owns the screen. It deliberately does not carry the
-   `.nw-toast` class, so the `:has(.nw-toast…)` offset rule below can never
-   match the skip badge itself. */
-.nw-skip-badge {
-  pointer-events: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Keep the skip snackbar clear of the top-right retry badge and the hint
-   toast. Only the skip badge moves; both selectors match sibling elements, not
-   the badge itself. The toast rule comes last so it wins when both are shown. */
-.nw-player:has(.nw-sound-badge:not([hidden])) .nw-skip-badge {
-  top: 64px;
-}
-
-.nw-player:has(.nw-toast:not([hidden])) .nw-skip-badge {
-  top: 84px;
 }
 
 /* Loading / error overlay */

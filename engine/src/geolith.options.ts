@@ -64,8 +64,8 @@ export interface GeolithOptions {
    */
   overclock?: boolean;
   /**
-   * CD systems only, experimental: fast-forward CD loading screens by
-   * running frames ahead after a decoded data sector. May also trigger on
+   * CD systems only, experimental: fast-forwards in-game CD loading after the
+   * game has started; frames keep rendering at high speed. May also trigger on
    * streamed data during gameplay.
    */
   cdSkipLoading?: boolean;
@@ -219,7 +219,7 @@ export const GEOLITH_OPTIONS_SCHEMA: JSONSchema = {
       type: 'boolean',
       default: false,
       description:
-        'CD systems only, experimental: fast-forwards CD loading screens. May also trigger on streamed data during gameplay.',
+        'CD systems only, experimental: fast-forwards in-game CD loading after the game has started (frames keep rendering at high speed). May also trigger on streamed data during gameplay.',
     },
     volume: {
       type: 'number',

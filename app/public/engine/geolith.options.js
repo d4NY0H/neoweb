@@ -126,7 +126,7 @@ export const GEOLITH_OPTIONS_SCHEMA = {
         cdSkipLoading: {
             type: 'boolean',
             default: false,
-            description: 'CD systems only, experimental: fast-forwards CD loading screens. May also trigger on streamed data during gameplay.',
+            description: 'CD systems only, experimental: fast-forwards in-game CD loading after the game has started (frames keep rendering at high speed). May also trigger on streamed data during gameplay.',
         },
         volume: {
             type: 'number',

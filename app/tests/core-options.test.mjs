@@ -201,7 +201,7 @@ test('effectiveCoreOptions maps cartridge and CD systems including cdu', () => {
   }
 });
 
-test('coreSwitchDisabled disables only CD skip off CD and keeps overclock enabled', () => {
+test('coreSwitchDisabled disables only fast CD loading off CD and keeps overclock enabled', () => {
   for (const system of ['uni', 'mvs', 'aes']) {
     assert.equal(coreSwitchDisabled('cdSkipLoading', system), true);
     assert.equal(coreSwitchDisabled('overclock', system), false);
@@ -216,9 +216,13 @@ test('labels pin the user-facing strings and explain experimental, streamed data
   assert.equal(CORE_OPTION_LABELS.title, 'Core options');
   assert.equal(CORE_OPTION_LABELS.cdGroup, 'CD');
   assert.equal(CORE_OPTION_LABELS.hacksGroup, 'Hacks');
-  assert.equal(CORE_OPTION_LABELS.cdSkipLoading, 'Skip CD loading (experimental)');
+  assert.equal(CORE_OPTION_LABELS.cdSkipLoading, 'Fast CD loading (experimental)');
   assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /fast-forward/i);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /in-game CD loading screens/i);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /once the game has started/i);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /progress still visible/i);
   assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /streamed data/);
+  assert.doesNotMatch(CORE_OPTION_LABELS.cdSkipLoadingNote, /\bskip\b/i);
   assert.match(CORE_OPTION_LABELS.overclock, /hack/i);
   assert.match(CORE_OPTION_LABELS.overclockNote, /timing/i);
   assert.equal('cdSpeedHack' in CORE_OPTION_LABELS, false);

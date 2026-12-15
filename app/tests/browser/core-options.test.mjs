@@ -138,7 +138,7 @@ test('core options block starts collapsed with accessible switches and 44 px tar
     checked: 'false',
     disabled: false,
   });
-  // There is only the CD skip switch and Hacks overclock; no speed-hack switch.
+  // There is only the fast CD loading switch and Hacks overclock; no speed-hack switch.
   assert.equal(await switchLocator('cdSpeedHack').count(), 0);
   assert.equal(
     await page.locator('[data-core-options] [role="switch"]').count(),
@@ -182,17 +182,18 @@ test('core options block starts collapsed with accessible switches and 44 px tar
   });
   const cdBox = await switchLocator('cdSkipLoading').boundingBox();
   assert.ok(cdBox && cdBox.height >= 44, 'cdSkipLoading switch min 44 px');
-  assert.match(
-    (await switchLocator('cdSkipLoading').textContent()) ?? '',
-    /experimental/i,
+  assert.equal(
+    (await switchLocator('cdSkipLoading').textContent())?.trim(),
+    'Fast CD loading (experimental)',
   );
-  assert.match(
-    (await page.locator('#core-options-cd-skip-note').textContent()) ?? '',
-    /streamed data/i,
-  );
+  const cdNote = (await page.locator('#core-options-cd-fast-note').textContent()) ?? '';
+  assert.match(cdNote, /fast-forward/i);
+  assert.match(cdNote, /once the game has started/i);
+  assert.match(cdNote, /progress/i);
+  assert.match(cdNote, /streamed data/i);
   assert.equal(
     await switchLocator('cdSkipLoading').getAttribute('aria-describedby'),
-    'core-options-cd-skip-note',
+    'core-options-cd-fast-note',
   );
   assert.doesNotMatch(
     (await page.locator('[data-core-options]').textContent()) ?? '',
@@ -200,7 +201,7 @@ test('core options block starts collapsed with accessible switches and 44 px tar
   );
 });
 
-test('skip loading stays available on cdu and is hidden/disabled on cartridges', async () => {
+test('fast CD loading stays available on cdu and is hidden/disabled on cartridges', async () => {
   await page.goto(`${baseUrl}/`);
   await page.locator('details[data-core-options] summary').click();
   await selectSystem('cdz');
@@ -314,7 +315,7 @@ test('worker init receives effective core options and stats agree', async () => 
   assert.equal(options.cdSkipLoading, false);
   assert.equal('cdSpeedHack' in options, false);
 
-  // Worker stats merge the SDK's effective options and skip state.
+  // Worker stats merge the SDK's effective options and CD fast-forward state.
   const stats = await page.evaluate(() => window.__neoweb.getStats());
   assert.ok(stats, 'worker stats must be reachable');
   assert.deepEqual(stats.coreOptions, {
@@ -351,425 +352,32 @@ test('main-thread path receives overclock and reports it in stats', async () => 
   });
 });
 
-/** Capture the running engine Worker so a test can inject a worker message. */
-async function captureEngineWorker() {
-  await page.addInitScript(() => {
-    window.__engineWorker = null;
-    const add = Worker.prototype.addEventListener;
-    Worker.prototype.addEventListener = function (type, listener, options) {
-      if (type === 'message') window.__engineWorker = this;
-      return add.call(this, type, listener, options);
-    };
-  });
-}
-
-/** Deliver an engine event through the real worker→main message path. */
-async function emitWorkerEngineEvent(event) {
-  await page.evaluate((event) => {
-    const worker = window.__engineWorker;
-    if (!worker) throw new Error('engine worker was not captured');
-    worker.dispatchEvent(
-      new MessageEvent('message', {
-        data: { type: 'engine-event', event },
-      }),
-    );
-  }, event);
-}
-
-const skipBadge = () => page.locator('[data-skip-badge]');
-
-test('CD skip badge follows cd-skip events, menus, exit and back', async () => {
-  await captureEngineWorker();
+test('player has no CD skip badge and keeps the hint toast', async () => {
   await page.goto(`${baseUrl}/`);
   await page.locator('[data-action="start-windowed"]').waitFor();
   await chooseSyntheticCartridge(page);
   await page.locator('[data-action="start-windowed"]').click();
   await waitForPlayerRunning(page);
 
-  const badge = skipBadge();
-  assert.equal(await badge.isHidden(), true);
-  assert.equal(await badge.getAttribute('role'), 'status');
-  assert.equal(await badge.getAttribute('aria-live'), 'polite');
-  assert.equal(await badge.evaluate((el) => el.tagName), 'DIV');
-  assert.equal(await badge.evaluate((el) => el.tabIndex), -1);
-  assert.equal((await badge.textContent())?.trim(), 'Skipping CD loading…');
+  assert.equal(await page.locator('[data-skip-badge]').count(), 0);
+  assert.equal(await page.locator('.nw-skip-badge').count(), 0);
 
-  // Active transition shows the non-interactive snackbar without stealing
-  // focus or going through showToast.
-  await emitWorkerEngineEvent({ type: 'cd-skip', active: true, frames: 0 });
-  await badge.waitFor({ state: 'visible' });
-  // Let the transient "Esc or M opens the menu." hint expire so the skip
-  // snackbar is observed alone in its top slot.
-  await page.waitForFunction(
-    () => document.querySelector('[data-toast]')?.hidden === true,
-    null,
-    { timeout: 8000 },
-  );
-  const style = await badge.evaluate((el) => {
+  const toast = page.locator('[data-toast]');
+  await toast.waitFor({ state: 'visible' });
+  assert.match((await toast.textContent()) ?? '', /Esc or M opens the menu/);
+  const style = await toast.evaluate((el) => {
     const computed = getComputedStyle(el);
-    const player = document.querySelector('[data-player]').getBoundingClientRect();
-    const rect = el.getBoundingClientRect();
     return {
-      pointerEvents: computed.pointerEvents,
       position: computed.position,
       top: computed.top,
-      left: computed.left,
-      transform: computed.transform,
-      maxWidth: computed.maxWidth,
-      padding: computed.padding,
-      border: `${computed.borderTopWidth} ${computed.borderTopStyle} ${computed.borderTopColor}`,
-      borderRadius: computed.borderRadius,
-      backgroundColor: computed.backgroundColor,
-      color: computed.color,
       fontSize: computed.fontSize,
-      fontWeight: computed.fontWeight,
-      textAlign: computed.textAlign,
       zIndex: computed.zIndex,
-      centerDelta: Math.abs(
-        (rect.left + rect.right) / 2 - (player.left + player.right) / 2,
-      ),
-      topDelta: rect.top - player.top,
     };
   });
-  assert.equal(style.pointerEvents, 'none');
-  assert.equal(style.position, 'absolute');
-  // Alone in its slot the snackbar sits at 12 px, centered, and never matches
-  // its own `:has(...)` offset rule.
-  assert.equal(style.top, '12px');
-  assert.notEqual(style.transform, 'none');
-  assert.ok(style.centerDelta <= 1, `centered, delta ${style.centerDelta}`);
-  assert.ok(Math.abs(style.topDelta - 12) <= 1, `top at 12px, got ${style.topDelta}`);
-  assert.equal(style.maxWidth.includes('480px'), true);
-  assert.equal(style.padding, '8px 14px');
-  assert.equal(style.borderRadius, '8px');
-  assert.equal(style.fontSize, '14px');
-  assert.equal(style.fontWeight, '400');
-  assert.equal(style.textAlign, 'center');
-  assert.equal(style.zIndex, '130');
-  assert.equal(
-    await page.evaluate(() =>
-      Boolean(document.activeElement?.closest('[data-skip-badge]')),
-    ),
-    false,
-  );
-
-  // With the persistent sound badge visible the snackbar moves below it
-  // instead of overlapping or recursively offsetting itself.
-  const soundOffset = await page.evaluate(() => {
-    const badgeEl = document.querySelector('[data-skip-badge]');
-    const soundEl = document.querySelector('[data-sound-badge]');
-    const wasHidden = soundEl.hidden;
-    soundEl.hidden = false;
-    const badgeRect = badgeEl.getBoundingClientRect();
-    const soundRect = soundEl.getBoundingClientRect();
-    const result = {
-      top: getComputedStyle(badgeEl).top,
-      clearOfSound: badgeRect.top >= soundRect.bottom,
-    };
-    soundEl.hidden = wasHidden;
-    return result;
+  assert.deepEqual(style, {
+    position: 'absolute',
+    top: '12px',
+    fontSize: '14px',
+    zIndex: '130',
   });
-  assert.equal(soundOffset.top, '64px');
-  assert.equal(soundOffset.clearOfSound, true);
-  assert.doesNotMatch(
-    (await page.locator('[data-toast]').textContent()) ?? '',
-    /Skipping CD loading/,
-  );
-
-  // No overflow or tap-blocking at the mobile and short-landscape viewports.
-  for (const viewport of [
-    { width: 390, height: 844 },
-    { width: 320, height: 568 },
-    { width: 568, height: 320 },
-  ]) {
-    await page.setViewportSize(viewport);
-    const box = await badge.boundingBox();
-    assert.ok(box, `badge has a box at ${viewport.width}x${viewport.height}`);
-    assert.ok(box.x >= 0, `badge left edge at ${viewport.width}`);
-    assert.ok(
-      box.x + box.width <= viewport.width + 0.5,
-      `badge right edge at ${viewport.width}`,
-    );
-    assert.ok(box.y >= 0, `badge top at ${viewport.height}`);
-    assert.ok(
-      box.y + box.height <= viewport.height + 0.5,
-      `badge bottom at ${viewport.height}`,
-    );
-    assert.equal(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth,
-      ),
-      true,
-      `no horizontal overflow at ${viewport.width}x${viewport.height}`,
-    );
-  }
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  // The menu hides the badge while the skip state is preserved; closing the
-  // menu shows it again until the SDK reports the end transition.
-  await page.keyboard.press('Escape');
-  await page.locator('[data-menu]').waitFor({ state: 'visible' });
-  await page.waitForFunction(
-    () => document.querySelector('[data-skip-badge]')?.hidden === true,
-  );
-  await page.keyboard.press('Escape');
-  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
-  await badge.waitFor({ state: 'visible' });
-
-  await emitWorkerEngineEvent({
-    type: 'cd-skip',
-    active: false,
-    frames: 120,
-    aborted: false,
-  });
-  await page.waitForFunction(
-    () => document.querySelector('[data-skip-badge]')?.hidden === true,
-  );
-
-  // exit resets the state, and a fresh active transition works again.
-  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
-  await badge.waitFor({ state: 'visible' });
-  await emitWorkerEngineEvent({ type: 'exit' });
-  await page.waitForFunction(
-    () => document.querySelector('[data-skip-badge]')?.hidden === true,
-  );
-
-  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
-  await badge.waitFor({ state: 'visible' });
-  await page.keyboard.press('Escape');
-  await page.locator('[data-menu]').waitFor({ state: 'visible' });
-  await page.waitForFunction(
-    () => document.querySelector('[data-skip-badge]')?.hidden === true,
-  );
-  await page.locator('[data-menu-action="close"]').click();
-  await page.locator('[data-action="start-windowed"]').waitFor();
-  assert.equal(await skipBadge().count(), 0);
-});
-
-test('CD skip badge stays hidden while load state keeps the game paused', async () => {
-  await captureEngineWorker();
-  await page.goto(`${baseUrl}/`);
-  await page.locator('[data-action="start-windowed"]').waitFor();
-  await chooseSyntheticCartridge(page);
-  await page.locator('[data-action="start-windowed"]').click();
-  await waitForPlayerRunning(page);
-
-  // Save once so Load is enabled; Save closes the menu and resumes.
-  await page.keyboard.press('Escape');
-  await page.locator('[data-menu]').waitFor({ state: 'visible' });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-menu-action="state-save"]')?.disabled ===
-      false,
-  );
-  await page.locator('[data-menu-action="state-save"]').click();
-  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => {
-    const toast = document.querySelector('[data-toast]');
-    return Boolean(
-      toast && !toast.hidden && toast.textContent?.includes('State saved'),
-    );
-  });
-
-  const badge = skipBadge();
-  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
-  await badge.waitFor({ state: 'visible' });
-
-  // The skip snackbar reuses the hint/toast styling: all visual properties
-  // match the visible "State saved" toast; only top is offset below it.
-  const parity = await page.evaluate(() => {
-    const player = document.querySelector('[data-player]').getBoundingClientRect();
-    const read = (selector) => {
-      const el = document.querySelector(selector);
-      const computed = getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      const match = computed.transform.match(/^matrix\(([^)]+)\)$/);
-      const tx = match ? Number(match[1].split(',')[4]) : NaN;
-      const props = {};
-      for (const prop of [
-        'position',
-        'top',
-        'left',
-        'maxWidth',
-        'paddingTop',
-        'paddingRight',
-        'paddingBottom',
-        'paddingLeft',
-        'borderTopWidth',
-        'borderTopStyle',
-        'borderTopColor',
-        'borderRadius',
-        'backgroundColor',
-        'color',
-        'fontSize',
-        'fontWeight',
-        'lineHeight',
-        'textAlign',
-        'zIndex',
-      ]) {
-        props[prop] = computed[prop];
-      }
-      return {
-        props,
-        top: rect.top,
-        bottom: rect.bottom,
-        centeredDelta: Math.abs(
-          (rect.left + rect.right) / 2 - (player.left + player.right) / 2,
-        ),
-        centeredByTransform: Math.abs(tx + rect.width / 2) <= 1,
-      };
-    };
-    const badgeEl = read('[data-skip-badge]');
-    const toastEl = read('[data-toast]');
-    return {
-      badge: badgeEl,
-      toast: toastEl,
-      clearOfToast: badgeEl.top >= toastEl.bottom,
-    };
-  });
-  for (const prop of [
-    'position',
-    'left',
-    'maxWidth',
-    'paddingTop',
-    'paddingRight',
-    'paddingBottom',
-    'paddingLeft',
-    'borderTopWidth',
-    'borderTopStyle',
-    'borderTopColor',
-    'borderRadius',
-    'backgroundColor',
-    'color',
-    'fontSize',
-    'fontWeight',
-    'lineHeight',
-    'textAlign',
-    'zIndex',
-  ]) {
-    assert.equal(
-      parity.badge.props[prop],
-      parity.toast.props[prop],
-      `skip badge ${prop} must match the hint toast`,
-    );
-  }
-  assert.equal(parity.toast.props.top, '12px');
-  assert.equal(parity.badge.props.top, '84px');
-  assert.equal(parity.clearOfToast, true);
-  for (const [name, item] of [
-    ['skip badge', parity.badge],
-    ['hint toast', parity.toast],
-  ]) {
-    assert.ok(item.centeredDelta <= 1, `${name} is horizontally centered`);
-    assert.equal(item.centeredByTransform, true, `${name} uses translateX(-50%)`);
-  }
-
-  // Hold the worker's state-load reply so the paused, menu-closed gap stays
-  // observable before the engine could reset the skip state.
-  await page.evaluate(() => {
-    window.__heldStateLoad = [];
-    const native = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, transfer) {
-      if (
-        message &&
-        typeof message === 'object' &&
-        message.type === 'state-load'
-      ) {
-        window.__heldStateLoad.push(() =>
-          native.call(this, message, transfer),
-        );
-        return;
-      }
-      return native.call(this, message, transfer);
-    };
-  });
-
-  await page.keyboard.press('Escape');
-  await page.locator('[data-menu]').waitFor({ state: 'visible' });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-menu-action="state-load"]')?.disabled ===
-      false,
-  );
-  await page.locator('[data-menu-action="state-load"]').click();
-  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-player] [data-status]')?.textContent ===
-      'PAUSED',
-  );
-  assert.equal(
-    await badge.isHidden(),
-    true,
-    'paused load-state gap must hide the skip badge',
-  );
-  await page.waitForFunction(
-    () => window.__heldStateLoad?.length === 1,
-  );
-  assert.equal(await page.evaluate(() => window.__heldStateLoad.length), 1);
-
-  // Deliver the held request: state loads and the finally block resumes; the
-  // fake cartridge emitted no cd-skip end, so the badge returns while active.
-  await page.evaluate(() => {
-    for (const deliver of window.__heldStateLoad.splice(0)) deliver();
-  });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-player] [data-status]')?.textContent ===
-      'RUNNING',
-  );
-  await badge.waitFor({ state: 'visible' });
-});
-
-test('main-thread path shows the CD skip badge from the SDK onEvent callback', async () => {
-  await page.route('**/engine/geolith.sdk.js', async (route) => {
-    const response = await route.fetch();
-    const body = await response.text();
-    const patched = body
-      .replace(
-        'export async function load(config) {',
-        'async function __neowebRealLoad(config) {',
-      )
-      .replace(
-        'export default { manifest, load };',
-        'export async function load(config) {\n' +
-          '  window.__mainOnEvent = config.onEvent;\n' +
-          '  return __neowebRealLoad(config);\n' +
-          '}\n' +
-          'export default { manifest, load };',
-      );
-    assert.notEqual(patched, body, 'SDK load wrapper was not injected');
-    await route.fulfill({
-      status: response.status(),
-      contentType: 'text/javascript',
-      body: patched,
-    });
-  });
-  await page.goto(`${baseUrl}/?engine=main`);
-  await page.locator('[data-action="start-windowed"]').waitFor();
-  await chooseSyntheticCartridge(page);
-  await page.locator('[data-action="start-windowed"]').click();
-  await waitForPlayerRunning(page);
-
-  assert.equal(
-    await page.evaluate(() => typeof window.__mainOnEvent),
-    'function',
-  );
-  const badge = skipBadge();
-  assert.equal(await badge.isHidden(), true);
-  await page.evaluate(() =>
-    window.__mainOnEvent({ type: 'cd-skip', active: true, frames: 0 }),
-  );
-  await badge.waitFor({ state: 'visible' });
-  await page.evaluate(() =>
-    window.__mainOnEvent({
-      type: 'cd-skip',
-      active: false,
-      frames: 12,
-      aborted: false,
-    }),
-  );
-  await page.waitForFunction(
-    () => document.querySelector('[data-skip-badge]')?.hidden === true,
-  );
 });

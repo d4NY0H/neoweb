@@ -777,6 +777,14 @@ KEEPALIVE void geowasm_cd_clear_sector_decoded(void) {
     geo_cd_clear_sector_decoded();
 }
 
+/* Whether the CD game has started: Program RAM vectors are selected and the
+   game's vector table points into Program RAM. 0 during BIOS boot and the CD
+   player UI; used to gate CD loading fast-forward so BIOS/CD-player reads
+   never trigger it. */
+KEEPALIVE int geowasm_cd_game_started(void) {
+    return geo_cd_game_started();
+}
+
 /* Power-on reset. Call after BIOS+ROM/disc are loaded (the 68K fetches its
    reset vectors from mapped ROM). */
 KEEPALIVE void geowasm_reset(int hard) {

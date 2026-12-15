@@ -65,7 +65,7 @@ export interface GeolithOptions {
   region?: GeolithRegion;
   /** The app polls gamepads itself (menu combo + worker mode). */
   gamepads?: boolean;
-  /** CD only, experimental: fast-forward loading screens (may trigger on streamed data). */
+  /** CD only, experimental: fast-forward in-game loading screens with visible progress (may also trigger on streamed data). */
   cdSkipLoading?: boolean;
   /** Hack: disable the 68K clock divider (all systems). */
   overclock?: boolean;
@@ -82,9 +82,9 @@ export interface GeolithAssets {
 
 /**
  * Events emitted through `onEvent`. The SDK emits `ready`, `frame` (with
- * `fps`, once per second), `progress` during disc staging, `cd-skip` on CD
- * loading-skip transitions and `exit`; future engine-spec events are kept
- * forward-compatible by treating `type` as a string and logging unknown ones.
+ * `fps`, once per second), `progress` during disc staging and `exit`; future
+ * engine-spec events are kept forward-compatible by treating `type` as a
+ * string and logging unknown ones.
  */
 export interface GeolithEngineEvent {
   type: string;
@@ -95,12 +95,6 @@ export interface GeolithEngineEvent {
   total?: number;
   /** Compression of the current archive ('store' | 'deflate' | 'mixed'). */
   mode?: string;
-  /** `cd-skip` transitions: true when skip becomes active, false when it ends. */
-  active?: boolean;
-  /** `cd-skip` end event: frames fast-forwarded during the active skip. */
-  frames?: number;
-  /** `cd-skip` end event: true when the skip aborted at its safety budget. */
-  aborted?: boolean;
 }
 
 export interface GeolithVfsDisc {

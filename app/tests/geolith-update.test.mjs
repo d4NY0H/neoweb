@@ -19,6 +19,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  CORE_PATCH_PATH,
+  runGitApply,
+  writeSyntheticPinTree,
+} from './geolith-patch-fixture.mjs';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -757,6 +762,85 @@ toolsTest('build script maps the checkout paths out of __FILE__', () => {
     build.includes('-ffile-prefix-map="${CHDR_DIR}"=/libchdr'),
     'libchdr sources map to /libchdr',
   );
+});
+
+toolsTest('build script resets to the pin and applies tracked core patches', () => {
+  const build = fs.readFileSync(path.join(repoRoot, PINS[0]), 'utf8');
+  const patchesDir = path.join(repoRoot, 'engine/scripts/patches');
+  const patches = fs
+    .readdirSync(patchesDir)
+    .filter((file) => file.endsWith('.patch'));
+  assert.ok(patches.length > 0, 'core patch directory has at least one patch');
+  assert.match(build, /PATCH_DIR="\$\{PROJECT_DIR\}\/scripts\/patches"/);
+  assert.match(
+    build,
+    /git -C "\$\{SRC_DIR\}" reset --hard --quiet "\$\{GEOLITH_REF\}"/,
+  );
+  assert.match(build, /git -C "\$\{SRC_DIR\}" apply --check "\$\{patch\}"/);
+  assert.match(
+    build,
+    /git -C "\$\{SRC_DIR\}" apply --whitespace=nowarn "\$\{patch\}"/,
+  );
+  assert.ok(
+    fs.existsSync(CORE_PATCH_PATH),
+    'tracked core patch exists',
+  );
+
+  // Apply the real patch to a synthetic pinned-context tree: this exercises
+  // git apply itself, rejects a second raw apply, and proves the patched
+  // sources contain the helper the build compiles.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neoweb-geolith-patch-'));
+  try {
+    writeSyntheticPinTree(tmp);
+    const check = runGitApply(tmp, true);
+    assert.equal(check.status, 0, `git apply --check failed: ${check.stderr}`);
+    const apply = runGitApply(tmp);
+    assert.equal(apply.status, 0, `git apply failed: ${apply.stderr}`);
+    assert.notEqual(
+      runGitApply(tmp, true).status,
+      0,
+      'raw second apply is rejected without the build reset',
+    );
+    const patchedC = fs.readFileSync(path.join(tmp, 'src/geo_cd.c'), 'utf8');
+    const patchedH = fs.readFileSync(path.join(tmp, 'src/geo_cd.h'), 'utf8');
+    assert.match(patchedC, /int geo_cd_vector_table_is_cart\(void\) \{\s*return vectable != 0;/);
+    assert.match(
+      patchedC,
+      /int geo_cd_game_started\(void\) \{\s*return geo_cd_game_started_pred\(vectable, pram\);/,
+    );
+    assert.match(patchedH, /static inline int geo_cd_game_started_pred\(/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // A changed upstream context must fail loudly, matching the build guard.
+  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'neoweb-geolith-patch-bad-'));
+  try {
+    writeSyntheticPinTree(bad);
+    const cPath = path.join(bad, 'src/geo_cd.c');
+    fs.writeFileSync(
+      cPath,
+      fs
+        .readFileSync(cPath, 'utf8')
+        .replace(
+          'int geo_cd_sector_decoded_this_frame(void) {',
+          'int changed_upstream_context(void) {',
+        ),
+    );
+    const mismatch = runGitApply(bad, true);
+    assert.notEqual(mismatch.status, 0, 'mismatched context must fail');
+    assert.match(mismatch.stderr, /patch failed|does not apply/);
+  } finally {
+    fs.rmSync(bad, { recursive: true, force: true });
+  }
+
+  // Docker mounts the whole engine project at /workspace, so scripts/patches
+  // is visible to the container build unchanged.
+  const docker = fs.readFileSync(
+    path.join(repoRoot, 'engine/scripts/build-geolith-docker.sh'),
+    'utf8',
+  );
+  assert.match(docker, /-v "\$PROJECT_DIR:\/workspace"/);
 });
 
 toolsTest('shipped wasm embeds no absolute checkout path', () => {
