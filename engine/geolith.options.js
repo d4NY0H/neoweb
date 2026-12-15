@@ -12,6 +12,8 @@ export const DEFAULT_GEOLITH_OPTIONS = {
     rawPalette: false,
     adpcmWrap: true,
     overclock: false,
+    cdSkipLoading: false,
+    cdSpeedHack: false,
     volume: 1.0,
     gamepads: true,
     logLevel: 'info',
@@ -120,7 +122,17 @@ export const GEOLITH_OPTIONS_SCHEMA = {
         overclock: {
             type: 'boolean',
             default: false,
-            description: 'Overclock: disable the 68K clock divider.',
+            description: 'Overclock hack: disable the 68K clock divider. Can affect timing-dependent behaviour.',
+        },
+        cdSkipLoading: {
+            type: 'boolean',
+            default: false,
+            description: 'CD systems only, experimental: fast-forward CD loading screens. May also trigger on streamed data during gameplay.',
+        },
+        cdSpeedHack: {
+            type: 'boolean',
+            default: false,
+            description: 'CD systems only: patch CD BIOS busy-wait loops to speed up loading. Forced off for the Universe BIOS (cdu).',
         },
         volume: {
             type: 'number',
