@@ -777,12 +777,6 @@ KEEPALIVE void geowasm_cd_clear_sector_decoded(void) {
     geo_cd_clear_sector_decoded();
 }
 
-/* Blank the framebuffer so a multi-tick CD loading skip shows a cleared frame
-   instead of a stale image. */
-KEEPALIVE void geowasm_clear_frame(void) {
-    memset(vbuf, 0, sizeof(vbuf));
-}
-
 /* Power-on reset. Call after BIOS+ROM/disc are loaded (the 68K fetches its
    reset vectors from mapped ROM). */
 KEEPALIVE void geowasm_reset(int hard) {

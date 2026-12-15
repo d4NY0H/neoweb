@@ -13,6 +13,14 @@ import {
   normalizeBiosZip,
   type EmscriptenFS,
 } from './geolith.disc.js';
+import {
+  CD_SKIP_CALM_FRAMES,
+  CD_SKIP_COOLDOWN_FRAMES,
+  CD_SKIP_IDLE_FRAMES,
+  CD_SKIP_MAX_FRAMES,
+  CD_SKIP_SLICE_MS,
+  noteCdSkipNormalFrame,
+} from './geolith.cdskip.js';
 import { paceAudioClock } from './geolith.pacer.js';
 import {
   DEFAULT_GEOLITH_OPTIONS,
@@ -51,7 +59,6 @@ type GeolithModule = {
   _geowasm_disc_open_vfs(cuepath: number): number;
   _geowasm_cd_sector_decoded(): number;
   _geowasm_cd_clear_sector_decoded(): void;
-  _geowasm_clear_frame(): void;
   _geowasm_vfs_install(): void;
   _geowasm_vfs_uninstall(): void;
   _geowasm_reset(hard: number): void;
@@ -1451,8 +1458,11 @@ export async function load(
 
   // -------------------------------------------------------- CD skip loading
   // Fast-forward CD loading in unthrottled task-sized slices. Mirrors
-  // libretro's retro_run(): once a frame decoded a CD data sector, blank the
-  // frame, skip rendering, and run frames until 30 consecutive idle frames.
+  // libretro's retro_run(): once a sustained burst of frames decoded CD data
+  // sectors, skip rendering and run frames until 30 consecutive idle frames.
+  // The last rendered frame stays frozen in vbuf while skipping (the skip does
+  // not clear the framebuffer to black); the normal frame renders again as
+  // soon as the skip finishes.
   // The emulation runs in its own yielding timer pump so it is sped up by
   // CPU throughput rather than a fixed per-display-tick budget (a 6 ms budget
   // at 60 Hz ran one frame per tick on slow devices: black screen, no
@@ -1462,11 +1472,15 @@ export async function load(
   // phone still runs one frame per slice (~70% duty). Displayed ticks still
   // emit one frame of silence each, so the pacer and audio ring keep their
   // real-time cadence. The 30-frame idle threshold bridges the measured
-  // 20-frame sector gap during a real CD load (tumblepop). A rolling
-  // 3600-skipped-frame budget per loading session bounds repeated
-  // streamed-data skips that each finish normally: the budget resets only
-  // after 600 calm normal displayed frames (~10 s at 60 Hz), and exhaustion
-  // enters the 300-frame cooldown instead of starting another skip.
+  // 20-frame sector gap during a real CD load (tumblepop). A 30-frame warm-up
+  // streak of consecutive decoded normal frames is required before a skip
+  // starts: the core reports any decoded data sector, including short
+  // incidental CD-player setup bursts (~20 and ~6 decoded frames measured,
+  // separated by a short gap), while a real load is a sustained ~733-frame
+  // burst. A rolling 3600-skipped-frame budget per loading session bounds
+  // repeated streamed-data skips that each finish normally: the budget resets
+  // only after 600 calm normal displayed frames (~10 s at 60 Hz), and
+  // exhaustion enters the 300-frame cooldown instead of starting another skip.
   // Cooldowns decrement on normal frames; a normal load completion has no
   // cooldown so it can resume skipping after a gap without a 5 s stall.
   //
@@ -1476,11 +1490,6 @@ export async function load(
   // ends (idle completion, rolling-budget cap, pump error, or
   // reset/loadState/destroy). Pausing only suspends the pump, so it does not
   // end the skip and emits nothing.
-  const CD_SKIP_IDLE_FRAMES = 30;
-  const CD_SKIP_SLICE_MS = 6;
-  const CD_SKIP_MAX_FRAMES = 3600;
-  const CD_SKIP_COOLDOWN_FRAMES = 300;
-  const CD_SKIP_CALM_FRAMES = 600;
   const cdSkip = {
     active: false,
     idle: 0,
@@ -1489,6 +1498,7 @@ export async function load(
     aborted: false,
     skippedFrames: 0,
     calmFrames: 0,
+    streak: 0,
   };
 
   let skipPumpTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1498,8 +1508,8 @@ export async function load(
     if (!cdSkipAvailable) return;
     const wasActive = cdSkip.active;
     const frames = cdSkip.frames;
-    // Clear skip_render unconditionally: a loaded state may carry it even
-    // when the JS skip machine is idle.
+    // Clear skip_render unconditionally: the core does not serialize it, but
+    // an active in-memory JS skip may have left the flag set.
     mod._geowasm_skip_render(0);
     cdSkip.active = false;
     cdSkip.idle = 0;
@@ -1508,6 +1518,7 @@ export async function load(
     cdSkip.aborted = false;
     cdSkip.skippedFrames = 0;
     cdSkip.calmFrames = 0;
+    cdSkip.streak = 0;
     mod._geowasm_cd_clear_sector_decoded();
     if (wasActive) {
       emit({
@@ -1530,6 +1541,7 @@ export async function load(
     cdSkip.frames = 0;
     cdSkip.cooldown = aborted ? CD_SKIP_COOLDOWN_FRAMES : 0;
     cdSkip.aborted = aborted;
+    cdSkip.streak = 0;
     if (wasActive) {
       emit({
         type: 'cd-skip',
@@ -1565,6 +1577,7 @@ export async function load(
     cdSkip.frames = 0;
     cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
     cdSkip.aborted = true;
+    cdSkip.streak = 0;
     if (wasActive) {
       emit({
         type: 'cd-skip',
@@ -1623,21 +1636,19 @@ export async function load(
     }
   };
 
-  // Returns true when this displayed slot was consumed by skipping/blank.
+  // Returns true when this displayed slot was consumed by skipping.
   const runCdSkipSlot = (): boolean => {
     if (!cdSkipAvailable) return false;
     if (cdSkip.active) return true;
-    if (cdSkip.cooldown > 0) {
-      cdSkip.cooldown--;
-      return false;
-    }
-    if (cdSkip.skippedFrames >= CD_SKIP_MAX_FRAMES) {
-      cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
-      cdSkip.aborted = true;
-      return false;
-    }
-    if (mod._geowasm_cd_sector_decoded() === 0) return false;
-    mod._geowasm_clear_frame();
+    const decision = noteCdSkipNormalFrame(
+      cdSkip,
+      mod._geowasm_cd_sector_decoded() !== 0,
+    );
+    cdSkip.cooldown = decision.next.cooldown;
+    cdSkip.skippedFrames = decision.next.skippedFrames;
+    cdSkip.streak = decision.next.streak;
+    cdSkip.aborted = decision.next.aborted;
+    if (!decision.start) return false;
     mod._geowasm_skip_render(1);
     cdSkip.active = true;
     cdSkip.idle = 0;
@@ -1915,8 +1926,9 @@ export async function load(
       const ok = mod._geowasm_state_load(ptr);
       mod._free(ptr);
       if (!ok) throw new Error('geolith: failed to load state');
-      // A state saved mid-skip carries the core's sector_decoded/skip_render
-      // flags; clear both so the restored game cannot snap into a stale skip.
+      // A saved state carries the core's serialized sector_decoded flag, and
+      // an active in-memory JS skip may still have skip_render set; resetting
+      // clears both so the restored game cannot snap into a stale skip.
       resetCdSkip();
     },
     async screenshot(): Promise<Blob> {

@@ -398,21 +398,79 @@ test('CD skip badge follows cd-skip events, menus, exit and back', async () => {
   // focus or going through showToast.
   await emitWorkerEngineEvent({ type: 'cd-skip', active: true, frames: 0 });
   await badge.waitFor({ state: 'visible' });
+  // Let the transient "Esc or M opens the menu." hint expire so the skip
+  // snackbar is observed alone in its top slot.
+  await page.waitForFunction(
+    () => document.querySelector('[data-toast]')?.hidden === true,
+    null,
+    { timeout: 8000 },
+  );
   const style = await badge.evaluate((el) => {
     const computed = getComputedStyle(el);
+    const player = document.querySelector('[data-player]').getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
     return {
       pointerEvents: computed.pointerEvents,
       position: computed.position,
+      top: computed.top,
+      left: computed.left,
+      transform: computed.transform,
+      maxWidth: computed.maxWidth,
+      padding: computed.padding,
+      border: `${computed.borderTopWidth} ${computed.borderTopStyle} ${computed.borderTopColor}`,
+      borderRadius: computed.borderRadius,
+      backgroundColor: computed.backgroundColor,
+      color: computed.color,
+      fontSize: computed.fontSize,
+      fontWeight: computed.fontWeight,
+      textAlign: computed.textAlign,
+      zIndex: computed.zIndex,
+      centerDelta: Math.abs(
+        (rect.left + rect.right) / 2 - (player.left + player.right) / 2,
+      ),
+      topDelta: rect.top - player.top,
     };
   });
   assert.equal(style.pointerEvents, 'none');
   assert.equal(style.position, 'absolute');
+  // Alone in its slot the snackbar sits at 12 px, centered, and never matches
+  // its own `:has(...)` offset rule.
+  assert.equal(style.top, '12px');
+  assert.notEqual(style.transform, 'none');
+  assert.ok(style.centerDelta <= 1, `centered, delta ${style.centerDelta}`);
+  assert.ok(Math.abs(style.topDelta - 12) <= 1, `top at 12px, got ${style.topDelta}`);
+  assert.equal(style.maxWidth.includes('480px'), true);
+  assert.equal(style.padding, '8px 14px');
+  assert.equal(style.borderRadius, '8px');
+  assert.equal(style.fontSize, '14px');
+  assert.equal(style.fontWeight, '400');
+  assert.equal(style.textAlign, 'center');
+  assert.equal(style.zIndex, '130');
   assert.equal(
     await page.evaluate(() =>
       Boolean(document.activeElement?.closest('[data-skip-badge]')),
     ),
     false,
   );
+
+  // With the persistent sound badge visible the snackbar moves below it
+  // instead of overlapping or recursively offsetting itself.
+  const soundOffset = await page.evaluate(() => {
+    const badgeEl = document.querySelector('[data-skip-badge]');
+    const soundEl = document.querySelector('[data-sound-badge]');
+    const wasHidden = soundEl.hidden;
+    soundEl.hidden = false;
+    const badgeRect = badgeEl.getBoundingClientRect();
+    const soundRect = soundEl.getBoundingClientRect();
+    const result = {
+      top: getComputedStyle(badgeEl).top,
+      clearOfSound: badgeRect.top >= soundRect.bottom,
+    };
+    soundEl.hidden = wasHidden;
+    return result;
+  });
+  assert.equal(soundOffset.top, '64px');
+  assert.equal(soundOffset.clearOfSound, true);
   assert.doesNotMatch(
     (await page.locator('[data-toast]').textContent()) ?? '',
     /Skipping CD loading/,
@@ -517,6 +575,95 @@ test('CD skip badge stays hidden while load state keeps the game paused', async 
   await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
   await badge.waitFor({ state: 'visible' });
 
+  // The skip snackbar reuses the hint/toast styling: all visual properties
+  // match the visible "State saved" toast; only top is offset below it.
+  const parity = await page.evaluate(() => {
+    const player = document.querySelector('[data-player]').getBoundingClientRect();
+    const read = (selector) => {
+      const el = document.querySelector(selector);
+      const computed = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const match = computed.transform.match(/^matrix\(([^)]+)\)$/);
+      const tx = match ? Number(match[1].split(',')[4]) : NaN;
+      const props = {};
+      for (const prop of [
+        'position',
+        'top',
+        'left',
+        'maxWidth',
+        'paddingTop',
+        'paddingRight',
+        'paddingBottom',
+        'paddingLeft',
+        'borderTopWidth',
+        'borderTopStyle',
+        'borderTopColor',
+        'borderRadius',
+        'backgroundColor',
+        'color',
+        'fontSize',
+        'fontWeight',
+        'lineHeight',
+        'textAlign',
+        'zIndex',
+      ]) {
+        props[prop] = computed[prop];
+      }
+      return {
+        props,
+        top: rect.top,
+        bottom: rect.bottom,
+        centeredDelta: Math.abs(
+          (rect.left + rect.right) / 2 - (player.left + player.right) / 2,
+        ),
+        centeredByTransform: Math.abs(tx + rect.width / 2) <= 1,
+      };
+    };
+    const badgeEl = read('[data-skip-badge]');
+    const toastEl = read('[data-toast]');
+    return {
+      badge: badgeEl,
+      toast: toastEl,
+      clearOfToast: badgeEl.top >= toastEl.bottom,
+    };
+  });
+  for (const prop of [
+    'position',
+    'left',
+    'maxWidth',
+    'paddingTop',
+    'paddingRight',
+    'paddingBottom',
+    'paddingLeft',
+    'borderTopWidth',
+    'borderTopStyle',
+    'borderTopColor',
+    'borderRadius',
+    'backgroundColor',
+    'color',
+    'fontSize',
+    'fontWeight',
+    'lineHeight',
+    'textAlign',
+    'zIndex',
+  ]) {
+    assert.equal(
+      parity.badge.props[prop],
+      parity.toast.props[prop],
+      `skip badge ${prop} must match the hint toast`,
+    );
+  }
+  assert.equal(parity.toast.props.top, '12px');
+  assert.equal(parity.badge.props.top, '84px');
+  assert.equal(parity.clearOfToast, true);
+  for (const [name, item] of [
+    ['skip badge', parity.badge],
+    ['hint toast', parity.toast],
+  ]) {
+    assert.ok(item.centeredDelta <= 1, `${name} is horizontally centered`);
+    assert.equal(item.centeredByTransform, true, `${name} uses translateX(-50%)`);
+  }
+
   // Hold the worker's state-load reply so the paused, menu-closed gap stays
   // observable before the engine could reset the skip state.
   await page.evaluate(() => {
@@ -555,6 +702,9 @@ test('CD skip badge stays hidden while load state keeps the game paused', async 
     await badge.isHidden(),
     true,
     'paused load-state gap must hide the skip badge',
+  );
+  await page.waitForFunction(
+    () => window.__heldStateLoad?.length === 1,
   );
   assert.equal(await page.evaluate(() => window.__heldStateLoad.length), 1);
 
