@@ -8,7 +8,6 @@
 
 export interface CoreOptions {
   cdSkipLoading: boolean;
-  cdSpeedHack: boolean;
   overclock: boolean;
 }
 
@@ -23,7 +22,6 @@ export const CORE_OPTIONS_VERSION = 1;
 
 export const DEFAULT_CORE_OPTIONS: Readonly<CoreOptions> = {
   cdSkipLoading: false,
-  cdSpeedHack: false,
   overclock: false,
 };
 
@@ -33,9 +31,7 @@ export const CORE_OPTION_LABELS = {
   hacksGroup: 'Hacks',
   cdSkipLoading: 'Skip CD loading (experimental)',
   cdSkipLoadingNote:
-    'Fast-forwards CD loading screens. Experimental: may also trigger on streamed data during play.',
-  cdSpeedHack: 'CD speed hack',
-  cdSpeedHackNote: 'Not available with CD Universe BIOS (cdu).',
+    'Fast-forwards CD loading screens to skip them in a fraction of the normal time. Experimental: may also trigger on streamed data during play.',
   overclock: 'Overclock (hack)',
   overclockNote:
     'Hack: disables the 68K clock divider. Timing changes and some games may run too fast or glitch.',
@@ -57,9 +53,9 @@ function booleanOrFalse(value: unknown): boolean {
 }
 
 /**
- * Keep only the three known booleans, falling back per field to false.
- * Anything that is not a plain object (including arrays and null) is the
- * default set.
+ * Keep only the two known booleans, falling back per field to false. Unknown
+ * keys (including the retired `cdSpeedHack`) are ignored. Anything that is not
+ * a plain object (including arrays and null) is the default set.
  */
 export function sanitizeCoreOptions(value: unknown): CoreOptions {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -68,7 +64,6 @@ export function sanitizeCoreOptions(value: unknown): CoreOptions {
   const record = value as Record<string, unknown>;
   return {
     cdSkipLoading: booleanOrFalse(record.cdSkipLoading),
-    cdSpeedHack: booleanOrFalse(record.cdSpeedHack),
     overclock: booleanOrFalse(record.overclock),
   };
 }
@@ -90,7 +85,6 @@ export function serializeCoreOptions(options: CoreOptions): string {
   return JSON.stringify({
     version: CORE_OPTIONS_VERSION,
     cdSkipLoading: clean.cdSkipLoading,
-    cdSpeedHack: clean.cdSpeedHack,
     overclock: clean.overclock,
   });
 }
@@ -135,8 +129,8 @@ export function writeCoreOptions(
 
 /**
  * The single effective mapping shared by the landing display and the engine
- * boot: non-CD systems force both CD options off, `cdu` forces the speed hack
- * off, and overclock passes through unchanged.
+ * boot: non-CD systems force CD loading skip off; overclock passes through
+ * unchanged. All CD systems, including `cdu`, support the skip.
  */
 export function effectiveCoreOptions(
   options: CoreOptions,
@@ -145,21 +139,19 @@ export function effectiveCoreOptions(
   const cd = isCdOptionAvailable(system);
   return {
     cdSkipLoading: cd && options.cdSkipLoading === true,
-    cdSpeedHack: cd && system !== 'cdu' && options.cdSpeedHack === true,
     overclock: options.overclock === true,
   };
 }
 
 /**
- * Whether a switch must render disabled for the given system. CD switches are
- * disabled for cartridge systems (where the group is hidden too); the speed
- * hack is disabled for `cdu`; overclock is always available.
+ * Whether a switch must render disabled for the given system. The CD loading
+ * skip is disabled for cartridge systems (where the group is hidden too);
+ * overclock is always available.
  */
 export function coreSwitchDisabled(
   key: keyof CoreOptions,
   system: string,
 ): boolean {
   if (key === 'overclock') return false;
-  if (!isCdOptionAvailable(system)) return true;
-  return key === 'cdSpeedHack' && system === 'cdu';
+  return !isCdOptionAvailable(system);
 }

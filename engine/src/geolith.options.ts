@@ -64,15 +64,10 @@ export interface GeolithOptions {
   overclock?: boolean;
   /**
    * CD systems only, experimental: fast-forward CD loading screens by
-   * skipping idle frames after a decoded data sector. May also trigger on
+   * running frames ahead after a decoded data sector. May also trigger on
    * streamed data during gameplay.
    */
   cdSkipLoading?: boolean;
-  /**
-   * CD systems only: patch CD BIOS busy-wait loops to speed up loading.
-   * Forced off for the Universe BIOS (`cdu`).
-   */
-  cdSpeedHack?: boolean;
   /** Master audio volume, 0.0–1.0. */
   volume?: number;
   /** Poll connected gamepads (standard mapping) each frame. */
@@ -100,7 +95,6 @@ export const DEFAULT_GEOLITH_OPTIONS: Required<GeolithOptions> = {
   adpcmWrap: true,
   overclock: false,
   cdSkipLoading: false,
-  cdSpeedHack: false,
   volume: 1.0,
   gamepads: true,
   logLevel: 'info',
@@ -224,13 +218,7 @@ export const GEOLITH_OPTIONS_SCHEMA: JSONSchema = {
       type: 'boolean',
       default: false,
       description:
-        'CD systems only, experimental: fast-forward CD loading screens. May also trigger on streamed data during gameplay.',
-    },
-    cdSpeedHack: {
-      type: 'boolean',
-      default: false,
-      description:
-        'CD systems only: patch CD BIOS busy-wait loops to speed up loading. Forced off for the Universe BIOS (cdu).',
+        'CD systems only, experimental: fast-forwards CD loading screens. May also trigger on streamed data during gameplay.',
     },
     volume: {
       type: 'number',

@@ -48,7 +48,6 @@ type GeolithModule = {
   _geowasm_disc_unzip(ptr: number, size: number): number;
   _geowasm_disc_open_auto(): number;
   _geowasm_disc_open_vfs(cuepath: number): number;
-  _geowasm_cd_set_speed_hack(enabled: number): void;
   _geowasm_cd_sector_decoded(): number;
   _geowasm_cd_clear_sector_decoded(): void;
   _geowasm_clear_frame(): void;
@@ -134,10 +133,9 @@ export type GeolithEngineInstance = EngineInstance & {
     presenter: GeolithPresenterKind;
     /** True when the `desynchronized` context attribute was honoured. */
     desynchronized: boolean;
-    /** Effective options that actually reached the SDK (cdu/cartridge forced off). */
+    /** Effective options that actually reached the SDK (CD option off on cartridges). */
     coreOptions: {
       cdSkipLoading: boolean;
-      cdSpeedHack: boolean;
       overclock: boolean;
     };
     /** CD loading-skip state machine telemetry. */
@@ -1082,18 +1080,14 @@ export async function load(
   mod._geowasm_set_memcard(opts.memcard ? 1 : 0, opts.memcardWriteProtect ? 1 : 0);
   mod._geowasm_set_palette(opts.rawPalette ? 1 : 0);
   mod._geowasm_set_adpcm_wrap(opts.adpcmWrap ? 1 : 0);
-  // Effective options are booleans (same strict check as the CD flags below)
-  // so the stats report exactly what reached the core.
+  // Effective options are booleans so the stats report exactly what reached
+  // the core.
   const overclock = opts.overclock === true;
   mod._geowasm_set_overclock(overclock ? 1 : 0);
 
-  // Effective CD options. Never rely on the app to enforce the system/cdu
-  // rules: the SDK forces them here and the shim guards cdu as well. The
-  // speed hack must be set before any disc open (geo_cd_postload patches the
-  // BIOS there).
-  const cdSpeedHack = isCd && opts.system !== 'cdu' && opts.cdSpeedHack === true;
+  // Effective CD option: never rely on the app to enforce the system rule;
+  // only CD systems can enable loading skips.
   const cdSkipAvailable = isCd && opts.cdSkipLoading === true;
-  mod._geowasm_cd_set_speed_hack(cdSpeedHack ? 1 : 0);
 
   const biosPtr = heapAlloc(mod, biosBytes);
   const biosOk = mod._geowasm_load_bios(biosPtr, biosBytes.length);
@@ -1447,17 +1441,42 @@ export async function load(
   let stalled = false;
 
   // -------------------------------------------------------- CD skip loading
-  // Fast-forward CD loading in bounded per-tick slices. Mirrors libretro's
-  // retro_run(): once a frame decoded a CD data sector, blank the frame, skip
-  // rendering, and run frames until 20 consecutive idle frames. Keeping the
-  // work in the SDK frame loop means the worker and ?engine=main paths share
-  // the same state machine, and the 6 ms slice keeps pause/menu/reset
-  // responsive during long loads.
-  const CD_SKIP_IDLE_FRAMES = 20;
-  const CD_SKIP_BUDGET_MS = 6;
+  // Fast-forward CD loading in unthrottled task-sized slices. Mirrors
+  // libretro's retro_run(): once a frame decoded a CD data sector, blank the
+  // frame, skip rendering, and run frames until 30 consecutive idle frames.
+  // The emulation runs in its own yielding timer pump so it is sped up by
+  // CPU throughput rather than a fixed per-display-tick budget (a 6 ms budget
+  // at 60 Hz ran one frame per tick on slow devices: black screen, no
+  // speedup, and stalled the audio clock). A 6 ms slice + a 0 ms timeout
+  // yield (clamped to ~4 ms in browsers) keeps input/pause/messages serviced
+  // and leaves rAF/worker ticks responsive; desktop duty is ~2/3 and a slow
+  // phone still runs one frame per slice (~70% duty). Displayed ticks still
+  // emit one frame of silence each, so the pacer and audio ring keep their
+  // real-time cadence. The 30-frame idle threshold bridges the measured
+  // 20-frame sector gap during a real CD load (tumblepop). A rolling
+  // 3600-skipped-frame budget per loading session bounds repeated
+  // streamed-data skips that each finish normally: the budget resets only
+  // after 600 calm normal displayed frames (~10 s at 60 Hz), and exhaustion
+  // enters the 300-frame cooldown instead of starting another skip.
+  // Cooldowns decrement on normal frames; a normal load completion has no
+  // cooldown so it can resume skipping after a gap without a 5 s stall.
+  const CD_SKIP_IDLE_FRAMES = 30;
+  const CD_SKIP_SLICE_MS = 6;
   const CD_SKIP_MAX_FRAMES = 3600;
   const CD_SKIP_COOLDOWN_FRAMES = 300;
-  const cdSkip = { active: false, idle: 0, frames: 0, cooldown: 0, aborted: false };
+  const CD_SKIP_CALM_FRAMES = 600;
+  const cdSkip = {
+    active: false,
+    idle: 0,
+    frames: 0,
+    cooldown: 0,
+    aborted: false,
+    skippedFrames: 0,
+    calmFrames: 0,
+  };
+
+  let skipPumpTimer: ReturnType<typeof setTimeout> | null = null;
+  let skipPumpScheduled = false;
 
   const resetCdSkip = (): void => {
     if (!cdSkipAvailable) return;
@@ -1469,6 +1488,8 @@ export async function load(
     cdSkip.frames = 0;
     cdSkip.cooldown = 0;
     cdSkip.aborted = false;
+    cdSkip.skippedFrames = 0;
+    cdSkip.calmFrames = 0;
     mod._geowasm_cd_clear_sector_decoded();
   };
 
@@ -1479,54 +1500,112 @@ export async function load(
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
-    cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
+    cdSkip.cooldown = aborted ? CD_SKIP_COOLDOWN_FRAMES : 0;
     cdSkip.aborted = aborted;
   };
 
-  // Returns true when this displayed slot was consumed by skipping/blank.
-  const runCdSkipSlot = (deadline: number): boolean => {
-    if (!cdSkipAvailable) return false;
-    if (!cdSkip.active) {
-      if (cdSkip.cooldown > 0) {
-        cdSkip.cooldown--;
-        return false;
-      }
-      if (mod._geowasm_cd_sector_decoded() === 0) return false;
-      mod._geowasm_clear_frame();
-      mod._geowasm_skip_render(1);
-      cdSkip.active = true;
-      cdSkip.idle = 0;
-      cdSkip.frames = 0;
-      cdSkip.aborted = false;
+  const abortCdSkipOnError = (error: unknown): void => {
+    skipPumpScheduled = false;
+    if (skipPumpTimer !== null) {
+      clearTimeout(skipPumpTimer);
+      skipPumpTimer = null;
     }
-    // Always run at least one fast-forward frame on the tick that starts the
-    // skip; fast-forward audio is discarded (libretro emits only the final
-    // normal frame's audio buffer).
+    if (cdSkipAvailable) {
+      try {
+        mod._geowasm_skip_render(0);
+      } catch {
+        // keep the original pump failure
+      }
+      try {
+        mod._geowasm_cd_clear_sector_decoded();
+      } catch {
+        // keep the original pump failure
+      }
+    }
+    cdSkip.active = false;
+    cdSkip.idle = 0;
+    cdSkip.frames = 0;
+    cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
+    cdSkip.aborted = true;
+    const failure = error instanceof Error ? error : new Error(String(error));
+    emit({ type: 'error', error: failure });
+    console.error('geolith: CD skip pump failed', failure);
+  };
+
+  const runCdSkipPump = (): void => {
+    skipPumpScheduled = false;
+    if (!cdSkipAvailable || !cdSkip.active || !running || paused) return;
+    const deadline = performance.now() + CD_SKIP_SLICE_MS;
     do {
       mod._geowasm_cd_clear_sector_decoded();
       mod._geowasm_exec();
       cdSkip.frames++;
+      cdSkip.skippedFrames++;
       const decoded = mod._geowasm_cd_sector_decoded() !== 0;
       cdSkip.idle = decoded ? 0 : cdSkip.idle + 1;
+      if (cdSkip.skippedFrames >= CD_SKIP_MAX_FRAMES) {
+        finishCdSkip(true);
+        return;
+      }
       if (cdSkip.idle >= CD_SKIP_IDLE_FRAMES) {
         finishCdSkip(false);
-        return false;
-      }
-      if (cdSkip.frames >= CD_SKIP_MAX_FRAMES) {
-        finishCdSkip(true);
-        return false;
+        return;
       }
     } while (performance.now() < deadline);
+    scheduleCdSkipPump();
+  };
+
+  const scheduleCdSkipPump = (): void => {
+    if (!cdSkipAvailable || !cdSkip.active || !running || paused) return;
+    if (skipPumpScheduled) return;
+    skipPumpScheduled = true;
+    skipPumpTimer = setTimeout(() => {
+      skipPumpTimer = null;
+      try {
+        runCdSkipPump();
+      } catch (error) {
+        abortCdSkipOnError(error);
+      }
+    }, 0);
+  };
+
+  const noteCdSkipCalmFrame = (): void => {
+    cdSkip.calmFrames++;
+    if (cdSkip.calmFrames >= CD_SKIP_CALM_FRAMES) {
+      cdSkip.skippedFrames = 0;
+      cdSkip.calmFrames = 0;
+    }
+  };
+
+  // Returns true when this displayed slot was consumed by skipping/blank.
+  const runCdSkipSlot = (): boolean => {
+    if (!cdSkipAvailable) return false;
+    if (cdSkip.active) return true;
+    if (cdSkip.cooldown > 0) {
+      cdSkip.cooldown--;
+      return false;
+    }
+    if (cdSkip.skippedFrames >= CD_SKIP_MAX_FRAMES) {
+      cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
+      cdSkip.aborted = true;
+      return false;
+    }
+    if (mod._geowasm_cd_sector_decoded() === 0) return false;
+    mod._geowasm_clear_frame();
+    mod._geowasm_skip_render(1);
+    cdSkip.active = true;
+    cdSkip.idle = 0;
+    cdSkip.frames = 0;
+    cdSkip.aborted = false;
+    cdSkip.calmFrames = 0;
+    scheduleCdSkipPump();
     return true;
   };
 
   const runFrames = (count: number): void => {
-    // One shared budget per displayed tick so catch-up count=2 cannot spend
-    // 2 x CD_SKIP_BUDGET_MS in a single tick.
-    const deadline = performance.now() + CD_SKIP_BUDGET_MS;
     const silenceSamples = Math.round(sampleRate / framerate) * 2;
     for (let i = 0; i < count; i++) {
-      if (runCdSkipSlot(deadline)) {
+      if (runCdSkipSlot()) {
         // Keep the audio clock/ring fed while a multi-tick skip is in
         // progress: one fresh frame of silence per displayed slot.
         if (audioCtx.state === 'running') {
@@ -1537,7 +1616,10 @@ export async function load(
         fpsCount++;
         continue;
       }
-      if (cdSkipAvailable) mod._geowasm_cd_clear_sector_decoded();
+      if (cdSkipAvailable) {
+        noteCdSkipCalmFrame();
+        mod._geowasm_cd_clear_sector_decoded();
+      }
       mod._geowasm_skip_render(i < count - 1 ? 1 : 0);
       const samps = mod._geowasm_exec();
       if (samps > 0 && audioCtx.state === 'running') {
@@ -1707,6 +1789,7 @@ export async function load(
       // let the next user-gesture retry or another resume finish the job.
       void audioCtx.resume().catch(() => {});
       startLoop();
+      if (cdSkipAvailable && cdSkip.active) scheduleCdSkipPump();
     },
     reset() {
       resetCdSkip();
@@ -1749,7 +1832,6 @@ export async function load(
         desynchronized: presenterDesynchronized,
         coreOptions: {
           cdSkipLoading: cdSkipAvailable,
-          cdSpeedHack,
           overclock,
         },
         cdSkip: {
@@ -1818,6 +1900,10 @@ export async function load(
       running = false;
       paused = false;
       resetCdSkip();
+      if (skipPumpTimer !== null) {
+        clearTimeout(skipPumpTimer);
+        skipPumpTimer = null;
+      }
       if (rafId) hostCancelRaf(rafId);
       rafId = 0;
       if (persistTimer) clearInterval(persistTimer);

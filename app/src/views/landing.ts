@@ -269,20 +269,6 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
               </button>
               <p class="core-options-note" id="core-options-cd-skip-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
             </div>
-            <div class="core-options-row">
-              <button
-                type="button"
-                class="nw-switch core-switch"
-                role="switch"
-                aria-checked="false"
-                aria-describedby="core-options-cd-speed-note"
-                data-core-switch="cdSpeedHack"
-              >
-                <span>${escapeHtml(CORE_OPTION_LABELS.cdSpeedHack)}</span>
-                <span class="nw-switch__track" aria-hidden="true"></span>
-              </button>
-              <p class="core-options-note" id="core-options-cd-speed-note" data-core-cdu-note>${escapeHtml(CORE_OPTION_LABELS.cdSpeedHackNote)}</p>
-            </div>
           </section>
           <section class="core-options-group" data-core-group="hacks" aria-labelledby="core-options-hacks-heading">
             <h2 class="core-options-heading" id="core-options-hacks-heading">${escapeHtml(CORE_OPTION_LABELS.hacksGroup)}</h2>
@@ -325,7 +311,6 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     cdSkipLoading: query<HTMLButtonElement>(
       '[data-core-switch="cdSkipLoading"]',
     ),
-    cdSpeedHack: query<HTMLButtonElement>('[data-core-switch="cdSpeedHack"]'),
     overclock: query<HTMLButtonElement>('[data-core-switch="overclock"]'),
   };
 

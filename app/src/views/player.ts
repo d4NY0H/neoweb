@@ -1531,7 +1531,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         region: 'us' as const,
         gamepads: false,
         cdSkipLoading: coreOptions.cdSkipLoading,
-        cdSpeedHack: coreOptions.cdSpeedHack,
         overclock: coreOptions.overclock,
         ...(debugLog ? { logLevel: debugLog } : {}),
       };

@@ -767,13 +767,6 @@ KEEPALIVE int geowasm_disc_open_auto(void) {
     return geowasm_disc_open(cuename);
 }
 
-/* Enable/disable the CD BIOS busy-wait speed hack. Must be called before
-   disc open (geo_cd_postload() patches the loaded BIOS). Universe BIOS (cdu)
-   is forced off, matching upstream libretro. */
-KEEPALIVE void geowasm_cd_set_speed_hack(int enabled) {
-    geo_cd_set_speed_hack(enabled && cfg_system != SYSTEM_CDU);
-}
-
 /* Whether the core decoded a CD data sector during the last frame. */
 KEEPALIVE int geowasm_cd_sector_decoded(void) {
     return geo_cd_sector_decoded_this_frame();

@@ -18,8 +18,8 @@ import {
   GEOLITH_OPTIONS_SCHEMA,
 } from '../../engine/src/geolith.options.ts';
 
-const ALL_ON = { cdSkipLoading: true, cdSpeedHack: true, overclock: true };
-const ALL_OFF = { cdSkipLoading: false, cdSpeedHack: false, overclock: false };
+const ALL_ON = { cdSkipLoading: true, overclock: true };
+const ALL_OFF = { cdSkipLoading: false, overclock: false };
 
 function memoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
@@ -40,29 +40,28 @@ test('defaults are all off and frozen from each other by value', () => {
   assert.deepEqual(parseCoreOptions(''), ALL_OFF);
 });
 
-test('serialize writes the versioned schema and parse round-trips it', () => {
+test('serialize writes the versioned schema without retired keys and parse round-trips it', () => {
   const json = serializeCoreOptions({ ...ALL_ON, overclock: false });
   assert.deepEqual(JSON.parse(json), {
     version: 1,
     cdSkipLoading: true,
-    cdSpeedHack: true,
     overclock: false,
   });
+  assert.equal(json.includes('cdSpeedHack'), false);
   assert.deepEqual(parseCoreOptions(json), {
     cdSkipLoading: true,
-    cdSpeedHack: true,
     overclock: false,
   });
   // Only known keys are serialized, and values are coerced to booleans.
   const extra = serializeCoreOptions({
     ...ALL_ON,
     unknown: 'ignored',
+    cdSpeedHack: true,
     cdSkipLoading: 'yes',
   });
   assert.deepEqual(JSON.parse(extra), {
     version: 1,
     cdSkipLoading: false,
-    cdSpeedHack: true,
     overclock: true,
   });
 });
@@ -76,10 +75,27 @@ test('parseCoreOptions falls back to defaults on malformed or non-object JSON', 
     '42',
     'true',
     '[]',
-    '[true, true, true]',
+    '[true, true]',
   ]) {
     assert.deepEqual(parseCoreOptions(text), ALL_OFF, `input: ${text}`);
   }
+});
+
+test('old stored cdSpeedHack values are ignored safely', () => {
+  const legacy = parseCoreOptions(
+    '{"version":1,"cdSkipLoading":true,"cdSpeedHack":true,"overclock":false}',
+  );
+  assert.deepEqual(legacy, { cdSkipLoading: true, overclock: false });
+  assert.equal('cdSpeedHack' in legacy, false);
+  assert.deepEqual(
+    readCoreOptions(
+      memoryStorage({
+        'neoweb.coreOptions':
+          '{"version":1,"cdSpeedHack":true,"overclock":true}',
+      }),
+    ),
+    { cdSkipLoading: false, overclock: true },
+  );
 });
 
 test('sanitizeCoreOptions falls back per field for non-booleans and ignores unknown keys', () => {
@@ -87,11 +103,11 @@ test('sanitizeCoreOptions falls back per field for non-booleans and ignores unkn
     sanitizeCoreOptions({
       version: 1,
       cdSkipLoading: true,
-      cdSpeedHack: 'true',
+      cdSpeedHack: true,
       overclock: 1,
       extra: true,
     }),
-    { cdSkipLoading: true, cdSpeedHack: false, overclock: false },
+    { cdSkipLoading: true, overclock: false },
   );
   assert.deepEqual(
     sanitizeCoreOptions({
@@ -99,7 +115,7 @@ test('sanitizeCoreOptions falls back per field for non-booleans and ignores unkn
       cdSpeedHack: false,
       overclock: true,
     }),
-    { cdSkipLoading: false, cdSpeedHack: false, overclock: true },
+    { cdSkipLoading: false, overclock: true },
   );
   assert.deepEqual(sanitizeCoreOptions(undefined), ALL_OFF);
   assert.deepEqual(sanitizeCoreOptions('object'), ALL_OFF);
@@ -111,18 +127,17 @@ test('read/write round-trip through a fake storage and use neoweb.coreOptions', 
   writeCoreOptions({ ...ALL_ON, cdSkipLoading: false }, storage);
   assert.equal(
     storage.map.get('neoweb.coreOptions'),
-    '{"version":1,"cdSkipLoading":false,"cdSpeedHack":true,"overclock":true}',
+    '{"version":1,"cdSkipLoading":false,"overclock":true}',
   );
   assert.deepEqual(readCoreOptions(storage), {
     cdSkipLoading: false,
-    cdSpeedHack: true,
     overclock: true,
   });
   assert.deepEqual(readCoreOptions(memoryStorage()), ALL_OFF);
   assert.deepEqual(readCoreOptions(null), ALL_OFF);
   assert.deepEqual(
     readCoreOptions(memoryStorage({ 'neoweb.coreOptions': '{"version":1,"overclock":true}' })),
-    { cdSkipLoading: false, cdSpeedHack: false, overclock: true },
+    { cdSkipLoading: false, overclock: true },
   );
 });
 
@@ -165,44 +180,36 @@ test('isCdOptionAvailable recognises exactly the CD systems', () => {
   }
 });
 
-test('effectiveCoreOptions maps cartridge, CD and cdu combinations', () => {
+test('effectiveCoreOptions maps cartridge and CD systems including cdu', () => {
   for (const system of ['uni', 'mvs', 'aes']) {
     assert.deepEqual(effectiveCoreOptions(ALL_ON, system), {
       cdSkipLoading: false,
-      cdSpeedHack: false,
       overclock: true,
     });
     assert.deepEqual(effectiveCoreOptions(ALL_OFF, system), ALL_OFF);
   }
-  for (const system of ['cdz', 'cdf', 'cdt']) {
+  for (const system of ['cdz', 'cdf', 'cdt', 'cdu']) {
     assert.deepEqual(effectiveCoreOptions(ALL_ON, system), ALL_ON);
     assert.deepEqual(
-      effectiveCoreOptions({ cdSkipLoading: true, cdSpeedHack: false, overclock: false }, system),
-      { cdSkipLoading: true, cdSpeedHack: false, overclock: false },
+      effectiveCoreOptions({ cdSkipLoading: true, overclock: false }, system),
+      { cdSkipLoading: true, overclock: false },
+    );
+    assert.deepEqual(
+      effectiveCoreOptions({ cdSkipLoading: false, overclock: true }, system),
+      { cdSkipLoading: false, overclock: true },
     );
   }
-  assert.deepEqual(effectiveCoreOptions(ALL_ON, 'cdu'), {
-    cdSkipLoading: true,
-    cdSpeedHack: false,
-    overclock: true,
-  });
-  assert.deepEqual(effectiveCoreOptions(ALL_OFF, 'cdu'), ALL_OFF);
 });
 
-test('coreSwitchDisabled disables CD switches off CD and speed hack on cdu only', () => {
+test('coreSwitchDisabled disables only CD skip off CD and keeps overclock enabled', () => {
   for (const system of ['uni', 'mvs', 'aes']) {
     assert.equal(coreSwitchDisabled('cdSkipLoading', system), true);
-    assert.equal(coreSwitchDisabled('cdSpeedHack', system), true);
     assert.equal(coreSwitchDisabled('overclock', system), false);
   }
-  for (const system of ['cdf', 'cdt', 'cdz']) {
+  for (const system of ['cdf', 'cdt', 'cdz', 'cdu']) {
     assert.equal(coreSwitchDisabled('cdSkipLoading', system), false);
-    assert.equal(coreSwitchDisabled('cdSpeedHack', system), false);
     assert.equal(coreSwitchDisabled('overclock', system), false);
   }
-  assert.equal(coreSwitchDisabled('cdSkipLoading', 'cdu'), false);
-  assert.equal(coreSwitchDisabled('cdSpeedHack', 'cdu'), true);
-  assert.equal(coreSwitchDisabled('overclock', 'cdu'), false);
 });
 
 test('labels pin the user-facing strings and explain experimental, streamed data and hacks', () => {
@@ -210,24 +217,25 @@ test('labels pin the user-facing strings and explain experimental, streamed data
   assert.equal(CORE_OPTION_LABELS.cdGroup, 'CD');
   assert.equal(CORE_OPTION_LABELS.hacksGroup, 'Hacks');
   assert.equal(CORE_OPTION_LABELS.cdSkipLoading, 'Skip CD loading (experimental)');
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /fast-forward/i);
   assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /streamed data/);
-  assert.equal(CORE_OPTION_LABELS.cdSpeedHack, 'CD speed hack');
-  assert.match(CORE_OPTION_LABELS.cdSpeedHackNote, /cdu/);
-  assert.match(CORE_OPTION_LABELS.cdSpeedHackNote, /CD Universe BIOS/);
   assert.match(CORE_OPTION_LABELS.overclock, /hack/i);
   assert.match(CORE_OPTION_LABELS.overclockNote, /timing/i);
+  assert.equal('cdSpeedHack' in CORE_OPTION_LABELS, false);
+  assert.doesNotMatch(JSON.stringify(CORE_OPTION_LABELS), /speed.?hack/i);
 });
 
-test('engine options schema and defaults include the core options', () => {
+test('engine options schema and defaults include the remaining core options and no speed hack', () => {
   const properties = GEOLITH_OPTIONS_SCHEMA.properties;
-  for (const key of ['cdSkipLoading', 'cdSpeedHack', 'overclock']) {
+  for (const key of ['cdSkipLoading', 'overclock']) {
     assert.ok(properties[key], `${key} schema entry is missing`);
     assert.equal(properties[key].type, 'boolean', `${key} type`);
     assert.equal(properties[key].default, false, `${key} schema default`);
     assert.equal(DEFAULT_GEOLITH_OPTIONS[key], false, `${key} default`);
   }
+  assert.equal(properties.cdSpeedHack, undefined);
+  assert.equal('cdSpeedHack' in DEFAULT_GEOLITH_OPTIONS, false);
   assert.match(properties.overclock.description, /hack/i);
   assert.match(properties.cdSkipLoading.description, /experimental/i);
   assert.match(properties.cdSkipLoading.description, /streamed data/i);
-  assert.match(properties.cdSpeedHack.description, /cdu/i);
 });

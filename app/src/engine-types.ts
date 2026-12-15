@@ -67,8 +67,6 @@ export interface GeolithOptions {
   gamepads?: boolean;
   /** CD only, experimental: fast-forward loading screens (may trigger on streamed data). */
   cdSkipLoading?: boolean;
-  /** CD only: patch BIOS busy-wait loops; forced off for `cdu` in the core. */
-  cdSpeedHack?: boolean;
   /** Hack: disable the 68K clock divider (all systems). */
   overclock?: boolean;
   /** Engine log verbosity (dev debugging). */
