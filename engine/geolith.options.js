@@ -13,7 +13,6 @@ export const DEFAULT_GEOLITH_OPTIONS = {
     adpcmWrap: true,
     overclock: false,
     cdSkipLoading: false,
-    cdSpeedHack: false,
     volume: 1.0,
     gamepads: true,
     logLevel: 'info',
@@ -127,12 +126,7 @@ export const GEOLITH_OPTIONS_SCHEMA = {
         cdSkipLoading: {
             type: 'boolean',
             default: false,
-            description: 'CD systems only, experimental: fast-forward CD loading screens. May also trigger on streamed data during gameplay.',
-        },
-        cdSpeedHack: {
-            type: 'boolean',
-            default: false,
-            description: 'CD systems only: patch CD BIOS busy-wait loops to speed up loading. Forced off for the Universe BIOS (cdu).',
+            description: 'CD systems only, experimental: fast-forwards CD loading screens. May also trigger on streamed data during gameplay.',
         },
         volume: {
             type: 'number',
