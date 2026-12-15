@@ -14,6 +14,9 @@ export const CD_MAIN_MEMBERS: readonly string[] = [
   'top-sp1.bin',
 ];
 
+/** Shared SNK zoom-table member required by every Neo Geo BIOS path. */
+export const LO_TABLES_MEMBER = '000-lo.lo';
+
 /** The Irritating Maze auxiliary BIOS marker. */
 export const IRRMAZE_AUX_MEMBERS: readonly string[] = ['236-bios.sp1'];
 
@@ -33,6 +36,18 @@ export function normalizeBiosMemberNames(
   return (names ?? []).map((name) => {
     const i = name.lastIndexOf('/');
     return (i >= 0 ? name.slice(i + 1) : name).toLowerCase();
+  });
+}
+
+/**
+ * True when a BIOS archive directly contains 000-lo.lo. Current MAME
+ * neocd.zip sets include it, so cdf/cdt need no second neocdz.zip; older sets
+ * without it still need the auxiliary archive to supply 000-lo.lo.
+ */
+export function biosHasLoTables(names: readonly string[] | null): boolean {
+  return (names ?? []).some((name) => {
+    const i = name.lastIndexOf('/');
+    return (i >= 0 ? name.slice(i + 1) : name) === LO_TABLES_MEMBER;
   });
 }
 

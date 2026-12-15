@@ -45,14 +45,14 @@ const EXPECTED = {
   },
   cdf: {
     archive: 'neocd.zip',
-    members: ['front-sp1.bin'],
+    members: ['front-sp1.bin', '000-lo.lo'],
     secondArchive: 'neocdz.zip',
     secondMembers: ['000-lo.lo'],
     row: 'CD front loader',
   },
   cdt: {
     archive: 'neocd.zip',
-    members: ['top-sp1.bin'],
+    members: ['top-sp1.bin', '000-lo.lo'],
     secondArchive: 'neocdz.zip',
     secondMembers: ['000-lo.lo'],
     row: 'CD top loader',
@@ -141,6 +141,24 @@ test('the Irritating Maze README row names the main and auxiliary members', () =
   }
   assert.ok(row.text.includes('irrmaze.zip'));
   assert.ok(row.text.includes('236-bios.sp1'));
+});
+
+test('cdf/cdt hints and README list current 000-lo.lo sets and older second-BIOS sets', () => {
+  for (const [system, expected] of [
+    ['cdf', EXPECTED.cdf],
+    ['cdt', EXPECTED.cdt],
+  ]) {
+    const hint = SYSTEM_BIOS_HINTS[system];
+    assert.match(hint, /current MAME neocd\.zip/i, `${system}: ${hint}`);
+    assert.match(hint, /older/i, `${system}: ${hint}`);
+    assert.match(hint, /neocdz\.zip/, `${system}: ${hint}`);
+
+    const row = rows.find((candidate) => candidate.label === expected.row);
+    assert.ok(row, `README has no BIOS row for ${expected.row}`);
+    assert.match(row.text, /current MAME/i, expected.row);
+    assert.match(row.text, /missing/i, expected.row);
+    assert.match(row.text, /neocdz\.zip/, expected.row);
+  }
 });
 
 test('no hint falls back to a vague "containing the BIOS" phrase', () => {

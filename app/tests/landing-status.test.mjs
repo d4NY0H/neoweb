@@ -117,7 +117,7 @@ test('blocker priority: ROM errors beat BIOS, second-BIOS errors hit the BIOS ro
   );
 });
 
-test('cdf with only the main BIOS: second BIOS missing once, bios blocker', () => {
+test('old-style cdf main without 000-lo.lo: second BIOS missing once, bios blocker', () => {
   const bios = biosStatus({
     ...EMPTY_BIOS,
     main: { name: 'neocd.zip', sizeText: '128 KiB' },
@@ -135,6 +135,27 @@ test('cdf with only the main BIOS: second BIOS missing once, bios blocker', () =
       bios2Present: false,
     }),
     'bios',
+  );
+});
+
+test('current cdf/cdt main with 000-lo.lo: no second-BIOS error or blocker', () => {
+  const bios = biosStatus({
+    ...EMPTY_BIOS,
+    main: { name: 'neocd.zip', sizeText: '256 KiB' },
+    startAttempt: true,
+    needsSecondBios: false,
+  });
+  assert.equal(bios.tone, 'ok');
+  assert.equal(bios.text.includes(SECOND_BIOS_MISSING_TEXT), false);
+  assert.equal(bios.details.length, 0);
+
+  assert.equal(
+    firstBlocker({
+      ...NO_BLOCKER,
+      needsSecondBios: false,
+      bios2Present: false,
+    }),
+    null,
   );
 });
 

@@ -1124,6 +1124,39 @@ code {
   transform: translateX(-50%);
 }
 
+/* Non-interactive status snackbar while the CD loading skip runs. Hidden while
+   a menu or modal overlay owns the screen; below toast/badges/overlays. */
+.nw-skip-badge {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 122;
+  max-width: min(calc(100vw - 24px), 420px);
+  padding: 8px 14px;
+  border: 1px solid var(--nw-line-strong);
+  border-radius: 999px;
+  background: rgba(20, 20, 23, 0.92);
+  color: var(--nw-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* Keep the snackbar clear of the top-right retry badge and the toast. */
+.nw-player:has(.nw-sound-badge:not([hidden])) .nw-skip-badge {
+  top: 64px;
+}
+
+.nw-player:has(.nw-toast:not([hidden])) .nw-skip-badge {
+  top: 84px;
+}
+
 /* Loading / error overlay */
 .player-overlay {
   position: absolute;

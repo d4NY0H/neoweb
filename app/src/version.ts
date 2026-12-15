@@ -13,5 +13,5 @@
  * source. Keep this module import-free: Node runs it directly in tests.
  */
 
-export const APP_VERSION = '0.4.5';
+export const APP_VERSION = '0.4.6';
 export const GEOLITH_VERSION = '0.5.1';

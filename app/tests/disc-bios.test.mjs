@@ -13,6 +13,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import {
+  biosZipHasMember,
+  decideCdAuxBios,
   normalizeBiosZip,
   readZipEntries,
 } from '../../engine/src/geolith.disc.ts';
@@ -75,11 +77,11 @@ const flatCdzZip = () =>
 const nestedBiosZip = () => storeZip([['neocdz.zip', flatCdzZip()]]);
 
 /** Matcher that records the rejection message for the assertions below. */
-function memberError(missing, found, archive) {
+function memberError(missing, found, archive, system = 'cdz') {
   return (error) => {
     assert.match(error.message, /^geolith: BIOS member\(s\) /);
     assert.ok(
-      error.message.includes(`missing for system "cdz"`),
+      error.message.includes(`missing for system "${system}"`),
       `system missing from: ${error.message}`,
     );
     assert.ok(
@@ -157,4 +159,117 @@ test('aux: 000-lo.lo alone passes and its absence fails', async () => {
     () => normalizeBiosZip(zip, 'cdz', 'aux'),
     memberError(['000-lo.lo'], 'neocd.bin', 'neocdz.zip'),
   );
+});
+
+test('biosZipHasMember: exact-case basename match, missing and unreadable false', () => {
+  const withLo = storeZip([
+    ['front-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+  ]);
+  assert.equal(biosZipHasMember(withLo, '000-lo.lo'), true);
+  assert.equal(
+    biosZipHasMember(storeZip([['dir/000-lo.lo', Buffer.alloc(0x10000)]]), '000-lo.lo'),
+    true,
+  );
+  const wrongCase = storeZip([
+    ['front-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-LO.LO', Buffer.alloc(0x10000)],
+  ]);
+  assert.equal(biosZipHasMember(wrongCase, '000-lo.lo'), false);
+  assert.equal(
+    biosZipHasMember(storeZip([['front-sp1.bin', Buffer.alloc(0x10000)]]), '000-lo.lo'),
+    false,
+  );
+  assert.equal(biosZipHasMember(new Uint8Array(100), '000-lo.lo'), false);
+  assert.equal(biosZipHasMember(new Uint8Array(0), '000-lo.lo'), false);
+});
+
+test('cdf/cdt: exact 000-lo.lo in main is accepted alone; wrong case is not', async () => {
+  const currentMain = storeZip([
+    ['front-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+  ]);
+  await normalizeBiosZip(currentMain, 'cdf', 'main');
+  assert.deepEqual(decideCdAuxBios('cdf', currentMain, false), {
+    ok: true,
+    loadAux: false,
+  });
+
+  const topMain = storeZip([
+    ['top-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+  ]);
+  await normalizeBiosZip(topMain, 'cdt', 'main');
+  assert.deepEqual(decideCdAuxBios('cdt', topMain, false), {
+    ok: true,
+    loadAux: false,
+  });
+
+  // Engine path is exact-case: 000-LO.LO does not satisfy l0, and a cdz set
+  // with only 000-LO.LO is rejected by normalizeBiosZip's member check.
+  const wrongCaseMain = storeZip([
+    ['front-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-LO.LO', Buffer.alloc(0x10000)],
+  ]);
+  await normalizeBiosZip(wrongCaseMain, 'cdf', 'main');
+  assert.equal(biosZipHasMember(wrongCaseMain, '000-lo.lo'), false);
+  const missing = decideCdAuxBios('cdf', wrongCaseMain, false);
+  assert.equal(missing.ok, false);
+  assert.match(missing.message, /000-lo\.lo/);
+  assert.match(missing.message, /neocdz\.zip/);
+  assert.match(missing.message, /assets\.bios2/);
+
+  const wrongCaseCdz = storeZip([
+    ['neocd.bin', Buffer.alloc(0x20000)],
+    ['000-LO.LO', Buffer.alloc(0x10000)],
+  ]);
+  await assert.rejects(
+    () => normalizeBiosZip(wrongCaseCdz, 'cdz'),
+    memberError(['000-lo.lo'], 'neocd.bin, 000-LO.LO', 'neocdz.zip'),
+  );
+});
+
+test('cdf/cdt decision: old main needs aux, aux supplies and is validated', async () => {
+  const oldMain = storeZip([['front-sp1.bin', Buffer.alloc(0x10000)]]);
+  const aux = storeZip([['000-lo.lo', Buffer.alloc(0x10000)]]);
+  await normalizeBiosZip(oldMain, 'cdf', 'main');
+  assert.deepEqual(decideCdAuxBios('cdf', oldMain, false), {
+    ok: false,
+    message:
+      'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a current MAME neocd.zip that includes 000-lo.lo)',
+  });
+  assert.deepEqual(decideCdAuxBios('cdf', oldMain, true), {
+    ok: true,
+    loadAux: true,
+  });
+  assert.equal(await normalizeBiosZip(aux, 'cdf', 'aux'), aux);
+
+  // Aux still must contain exact-case 000-lo.lo, even when main already has it.
+  const currentMain = storeZip([
+    ['front-sp1.bin', Buffer.alloc(0x10000)],
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+  ]);
+  assert.deepEqual(decideCdAuxBios('cdf', currentMain, true), {
+    ok: true,
+    loadAux: true,
+  });
+  const badAux = storeZip([['front-sp1.bin', Buffer.alloc(0x10000)]]);
+  await assert.rejects(
+    () => normalizeBiosZip(badAux, 'cdf', 'aux'),
+    memberError(['000-lo.lo'], 'front-sp1.bin', 'neocdz.zip', 'cdf'),
+  );
+});
+
+test('cdf/cdt decision leaves other systems unaffected', () => {
+  const main = storeZip([['front-sp1.bin', Buffer.alloc(0x10000)]]);
+  for (const system of ['cdz', 'cdu', 'mvs', 'aes', 'uni']) {
+    assert.deepEqual(decideCdAuxBios(system, main, false), {
+      ok: true,
+      loadAux: false,
+    });
+    assert.deepEqual(decideCdAuxBios(system, main, true), {
+      ok: true,
+      loadAux: false,
+    });
+  }
 });

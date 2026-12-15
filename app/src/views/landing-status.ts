@@ -65,7 +65,10 @@ export interface BiosStatusInput {
   /** Non-blocking note for a stray file dropped on the BIOS row. */
   note: string | null;
   startAttempt: boolean;
-  /** cdf/cdt load two zips, so a main zip alone is still incomplete. */
+  /**
+   * cdf/cdt only need a second neocdz.zip when the main neocd.zip lacks
+   * 000-lo.lo; current MAME main archives are complete on their own.
+   */
   needsSecondBios: boolean;
 }
 

@@ -350,3 +350,276 @@ test('main-thread path receives overclock and reports it in stats', async () => 
     aborted: false,
   });
 });
+
+/** Capture the running engine Worker so a test can inject a worker message. */
+async function captureEngineWorker() {
+  await page.addInitScript(() => {
+    window.__engineWorker = null;
+    const add = Worker.prototype.addEventListener;
+    Worker.prototype.addEventListener = function (type, listener, options) {
+      if (type === 'message') window.__engineWorker = this;
+      return add.call(this, type, listener, options);
+    };
+  });
+}
+
+/** Deliver an engine event through the real worker→main message path. */
+async function emitWorkerEngineEvent(event) {
+  await page.evaluate((event) => {
+    const worker = window.__engineWorker;
+    if (!worker) throw new Error('engine worker was not captured');
+    worker.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'engine-event', event },
+      }),
+    );
+  }, event);
+}
+
+const skipBadge = () => page.locator('[data-skip-badge]');
+
+test('CD skip badge follows cd-skip events, menus, exit and back', async () => {
+  await captureEngineWorker();
+  await page.goto(`${baseUrl}/`);
+  await page.locator('[data-action="start-windowed"]').waitFor();
+  await chooseSyntheticCartridge(page);
+  await page.locator('[data-action="start-windowed"]').click();
+  await waitForPlayerRunning(page);
+
+  const badge = skipBadge();
+  assert.equal(await badge.isHidden(), true);
+  assert.equal(await badge.getAttribute('role'), 'status');
+  assert.equal(await badge.getAttribute('aria-live'), 'polite');
+  assert.equal(await badge.evaluate((el) => el.tagName), 'DIV');
+  assert.equal(await badge.evaluate((el) => el.tabIndex), -1);
+  assert.equal((await badge.textContent())?.trim(), 'Skipping CD loading…');
+
+  // Active transition shows the non-interactive snackbar without stealing
+  // focus or going through showToast.
+  await emitWorkerEngineEvent({ type: 'cd-skip', active: true, frames: 0 });
+  await badge.waitFor({ state: 'visible' });
+  const style = await badge.evaluate((el) => {
+    const computed = getComputedStyle(el);
+    return {
+      pointerEvents: computed.pointerEvents,
+      position: computed.position,
+    };
+  });
+  assert.equal(style.pointerEvents, 'none');
+  assert.equal(style.position, 'absolute');
+  assert.equal(
+    await page.evaluate(() =>
+      Boolean(document.activeElement?.closest('[data-skip-badge]')),
+    ),
+    false,
+  );
+  assert.doesNotMatch(
+    (await page.locator('[data-toast]').textContent()) ?? '',
+    /Skipping CD loading/,
+  );
+
+  // No overflow or tap-blocking at the mobile and short-landscape viewports.
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 320, height: 568 },
+    { width: 568, height: 320 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const box = await badge.boundingBox();
+    assert.ok(box, `badge has a box at ${viewport.width}x${viewport.height}`);
+    assert.ok(box.x >= 0, `badge left edge at ${viewport.width}`);
+    assert.ok(
+      box.x + box.width <= viewport.width + 0.5,
+      `badge right edge at ${viewport.width}`,
+    );
+    assert.ok(box.y >= 0, `badge top at ${viewport.height}`);
+    assert.ok(
+      box.y + box.height <= viewport.height + 0.5,
+      `badge bottom at ${viewport.height}`,
+    );
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+      true,
+      `no horizontal overflow at ${viewport.width}x${viewport.height}`,
+    );
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // The menu hides the badge while the skip state is preserved; closing the
+  // menu shows it again until the SDK reports the end transition.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () => document.querySelector('[data-skip-badge]')?.hidden === true,
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+  await badge.waitFor({ state: 'visible' });
+
+  await emitWorkerEngineEvent({
+    type: 'cd-skip',
+    active: false,
+    frames: 120,
+    aborted: false,
+  });
+  await page.waitForFunction(
+    () => document.querySelector('[data-skip-badge]')?.hidden === true,
+  );
+
+  // exit resets the state, and a fresh active transition works again.
+  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
+  await badge.waitFor({ state: 'visible' });
+  await emitWorkerEngineEvent({ type: 'exit' });
+  await page.waitForFunction(
+    () => document.querySelector('[data-skip-badge]')?.hidden === true,
+  );
+
+  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
+  await badge.waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () => document.querySelector('[data-skip-badge]')?.hidden === true,
+  );
+  await page.locator('[data-menu-action="close"]').click();
+  await page.locator('[data-action="start-windowed"]').waitFor();
+  assert.equal(await skipBadge().count(), 0);
+});
+
+test('CD skip badge stays hidden while load state keeps the game paused', async () => {
+  await captureEngineWorker();
+  await page.goto(`${baseUrl}/`);
+  await page.locator('[data-action="start-windowed"]').waitFor();
+  await chooseSyntheticCartridge(page);
+  await page.locator('[data-action="start-windowed"]').click();
+  await waitForPlayerRunning(page);
+
+  // Save once so Load is enabled; Save closes the menu and resumes.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-menu-action="state-save"]')?.disabled ===
+      false,
+  );
+  await page.locator('[data-menu-action="state-save"]').click();
+  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => {
+    const toast = document.querySelector('[data-toast]');
+    return Boolean(
+      toast && !toast.hidden && toast.textContent?.includes('State saved'),
+    );
+  });
+
+  const badge = skipBadge();
+  await emitWorkerEngineEvent({ type: 'cd-skip', active: true });
+  await badge.waitFor({ state: 'visible' });
+
+  // Hold the worker's state-load reply so the paused, menu-closed gap stays
+  // observable before the engine could reset the skip state.
+  await page.evaluate(() => {
+    window.__heldStateLoad = [];
+    const native = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (
+        message &&
+        typeof message === 'object' &&
+        message.type === 'state-load'
+      ) {
+        window.__heldStateLoad.push(() =>
+          native.call(this, message, transfer),
+        );
+        return;
+      }
+      return native.call(this, message, transfer);
+    };
+  });
+
+  await page.keyboard.press('Escape');
+  await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-menu-action="state-load"]')?.disabled ===
+      false,
+  );
+  await page.locator('[data-menu-action="state-load"]').click();
+  await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-player] [data-status]')?.textContent ===
+      'PAUSED',
+  );
+  assert.equal(
+    await badge.isHidden(),
+    true,
+    'paused load-state gap must hide the skip badge',
+  );
+  assert.equal(await page.evaluate(() => window.__heldStateLoad.length), 1);
+
+  // Deliver the held request: state loads and the finally block resumes; the
+  // fake cartridge emitted no cd-skip end, so the badge returns while active.
+  await page.evaluate(() => {
+    for (const deliver of window.__heldStateLoad.splice(0)) deliver();
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-player] [data-status]')?.textContent ===
+      'RUNNING',
+  );
+  await badge.waitFor({ state: 'visible' });
+});
+
+test('main-thread path shows the CD skip badge from the SDK onEvent callback', async () => {
+  await page.route('**/engine/geolith.sdk.js', async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    const patched = body
+      .replace(
+        'export async function load(config) {',
+        'async function __neowebRealLoad(config) {',
+      )
+      .replace(
+        'export default { manifest, load };',
+        'export async function load(config) {\n' +
+          '  window.__mainOnEvent = config.onEvent;\n' +
+          '  return __neowebRealLoad(config);\n' +
+          '}\n' +
+          'export default { manifest, load };',
+      );
+    assert.notEqual(patched, body, 'SDK load wrapper was not injected');
+    await route.fulfill({
+      status: response.status(),
+      contentType: 'text/javascript',
+      body: patched,
+    });
+  });
+  await page.goto(`${baseUrl}/?engine=main`);
+  await page.locator('[data-action="start-windowed"]').waitFor();
+  await chooseSyntheticCartridge(page);
+  await page.locator('[data-action="start-windowed"]').click();
+  await waitForPlayerRunning(page);
+
+  assert.equal(
+    await page.evaluate(() => typeof window.__mainOnEvent),
+    'function',
+  );
+  const badge = skipBadge();
+  assert.equal(await badge.isHidden(), true);
+  await page.evaluate(() =>
+    window.__mainOnEvent({ type: 'cd-skip', active: true, frames: 0 }),
+  );
+  await badge.waitFor({ state: 'visible' });
+  await page.evaluate(() =>
+    window.__mainOnEvent({
+      type: 'cd-skip',
+      active: false,
+      frames: 12,
+      aborted: false,
+    }),
+  );
+  await page.waitForFunction(
+    () => document.querySelector('[data-skip-badge]')?.hidden === true,
+  );
+});

@@ -275,7 +275,7 @@ type BiosKind = 'front' | 'neocdz' | 'cart' | 'irrmaze' | 'stray';
 export interface BiosPair {
   /** Main BIOS zip (or the only one). */
   main: File | null;
-  /** Second BIOS: neocdz.zip for cdf/cdt, irrmaze.zip for The Irritating Maze. */
+  /** Second BIOS: neocdz.zip only for an older cdf/cdt main lacking 000-lo.lo, irrmaze.zip for The Irritating Maze. */
   aux: File | null;
   /** A picked file that is not a BIOS (a game, a disc image, a huge archive). */
   stray: File | null;

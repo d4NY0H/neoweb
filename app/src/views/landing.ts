@@ -40,6 +40,7 @@ import { enterFullscreen } from '../fullscreen';
 import type { AppState } from '../main';
 import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import {
+  biosHasLoTables,
   biosSystemProblem,
   classifyBiosMembers,
 } from '../player/bios-members';
@@ -92,7 +93,7 @@ interface BiosPickResult {
 
 const SLOT_HINTS: Readonly<Record<RowSlot, string>> = {
   rom: '.neo cartridge. CD: select the .cue and all its tracks (bin, img, iso, wav, flac) together, or one .chd',
-  bios: 'MAME-format BIOS zip for the selected system. cdf/cdt need two: select neocd.zip and neocdz.zip together',
+  bios: 'MAME-format BIOS zip for the selected system. cdf/cdt: current neocd.zip with 000-lo.lo is enough; older sets also need neocdz.zip',
 };
 
 const SLOT_ACCEPT: Readonly<Record<RowSlot, string>> = {
@@ -378,6 +379,12 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   let validating = 0;
   /** Non-blocking note for a stray file dropped on the BIOS row. */
   let biosNote: string | null = null;
+  /**
+   * Result of inspecting the cdf/cdt main zip for 000-lo.lo. The File is kept
+   * with the answer so a replaced or cleared main never reuses a stale result.
+   */
+  let mainLoTablesFile: File | null = null;
+  let mainHasLoTables = false;
   /** Last ROM row status; the required text overrides it while Start is active. */
   let romStatusModel: StatusModel = romNoFileStatus();
 
@@ -446,6 +453,18 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     }
   }
 
+  /**
+   * True when a cdf/cdt selection still needs a second neocdz.zip for
+   * 000-lo.lo. Empty/no-main keeps the old conservative answer; a main zip is
+   * complete once its member list is known to contain 000-lo.lo.
+   */
+  function needsSecondBios(): boolean {
+    if (state.system !== 'cdf' && state.system !== 'cdt') return false;
+    const main = state.files.bios;
+    if (!main) return true;
+    return !(main === mainLoTablesFile && mainHasLoTables);
+  }
+
   /** One status line for the BIOS row, which can hold a main and an aux zip. */
   function renderBiosStatus(): void {
     // An expired attempt may involve a pick that was never applied (a hung
@@ -472,7 +491,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       secondErrorAlwaysInline: inlineErrors.has('bios2'),
       note: biosNote,
       startAttempt,
-      needsSecondBios: state.system === 'cdf' || state.system === 'cdt',
+      needsSecondBios: needsSecondBios(),
     });
     setStatus('bios', status.tone, status.text);
     renderBiosDetails(status.details);
@@ -487,7 +506,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       biosPresent: !!state.files.bios,
       biosError: slotErrors.bios,
       bios2Error: slotErrors.bios2,
-      needsSecondBios: state.system === 'cdf' || state.system === 'cdt',
+      needsSecondBios: needsSecondBios(),
       bios2Present: !!state.files.bios2,
       discOnNonCd: isDiscKind(slotKinds.rom) && !isCdSystem(state.system),
     });
@@ -836,6 +855,19 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       if (guard.expired || disposed || token !== inspectionTokens.bios) {
         return null;
       }
+      // Member names are cached from routing/inspection above; this refresh
+      // still runs under the selection guard so a hung read cannot stall here.
+      let mainMembers: string[] | null = null;
+      if (nextMain) {
+        const names = await awaitDeadline(guard, readZipMemberNames(nextMain));
+        if (names === START_GUARD_EXPIRED) return null;
+        mainMembers = names;
+      }
+      if (guard.expired || disposed || token !== inspectionTokens.bios) {
+        return null;
+      }
+      mainLoTablesFile = nextMain;
+      mainHasLoTables = biosHasLoTables(mainMembers);
       await check('bios2', nextAux);
 
       if (guard.expired || disposed || token !== inspectionTokens.bios) {
@@ -927,6 +959,18 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       return;
     }
 
+    const isFrontTop = system === 'cdf' || system === 'cdt';
+    if (isFrontTop) {
+      const main = state.files.bios;
+      // Recompute from the cached member list; a hung read is abandoned by
+      // the validation watchdog's token bump and never writes back.
+      const names = main ? await readZipMemberNames(main) : null;
+      if (disposed || token !== cdBiosToken || system !== state.system) return;
+      if (state.files.bios !== main) return;
+      mainLoTablesFile = main;
+      mainHasLoTables = biosHasLoTables(names);
+    }
+
     const check = async (
       slot: 'bios' | 'bios2',
       role: 'main' | 'aux',
@@ -976,7 +1020,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
               if (names.some((n) => /\.(cue|iso|chd)$/.test(n))) {
                 message =
                   `“${file.name}” is the disc image, not an auxiliary BIOS. ` +
-                  'For cdf/cdt select neocdz.zip together with neocd.zip in the BIOS row (it must contain 000-lo.lo).';
+                  'For cdf/cdt select neocdz.zip together with neocd.zip only when neocd.zip lacks 000-lo.lo (current MAME neocd.zip contains it).';
               }
             } catch {
               // not a readable zip: keep the engine message
@@ -995,7 +1039,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
     await check('bios', 'main');
     if (disposed || token !== cdBiosToken || system !== state.system) return;
-    if (system === 'cdf' || system === 'cdt') await check('bios2', 'aux');
+    // An aux zip that is present is still validated as before; the dynamic
+    // needsSecondBios only decides whether its absence is an error.
+    if (isFrontTop) await check('bios2', 'aux');
     if (disposed || token !== cdBiosToken || system !== state.system) return;
     renderBiosStatus();
   }

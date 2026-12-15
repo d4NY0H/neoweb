@@ -54,8 +54,8 @@ export const SYSTEM_BIOS_HINTS: Readonly<Record<GeolithSystem, string>> = {
   uni: 'neogeo.zip with uni-bios_4_0.rom, 000-lo.lo, sfix.sfix and sm1.sm1 (Universe BIOS 4.0 only; other versions are not supported)',
   mvs: 'neogeo.zip with sp-u2.sp1, 000-lo.lo, sfix.sfix and sm1.sm1 (US region)',
   aes: 'aes.zip with neo-epo.bin and 000-lo.lo (US region)',
-  cdf: 'neocd.zip with front-sp1.bin, plus neocdz.zip with 000-lo.lo',
-  cdt: 'neocd.zip with top-sp1.bin, plus neocdz.zip with 000-lo.lo',
+  cdf: 'neocd.zip with front-sp1.bin and 000-lo.lo (current MAME neocd.zip includes it; older sets also need neocdz.zip with 000-lo.lo)',
+  cdt: 'neocd.zip with top-sp1.bin and 000-lo.lo (current MAME neocd.zip includes it; older sets also need neocdz.zip with 000-lo.lo)',
   cdz: 'neocdz.zip with neocd.bin and 000-lo.lo',
   cdu: 'neocdz.zip with uni-bioscd33.rom and 000-lo.lo',
 };
@@ -82,7 +82,8 @@ export interface GeolithAssets {
 
 /**
  * Events emitted through `onEvent`. The SDK emits `ready`, `frame` (with
- * `fps`, once per second) and `exit`; future engine-spec events are kept
+ * `fps`, once per second), `progress` during disc staging, `cd-skip` on CD
+ * loading-skip transitions and `exit`; future engine-spec events are kept
  * forward-compatible by treating `type` as a string and logging unknown ones.
  */
 export interface GeolithEngineEvent {
@@ -94,6 +95,12 @@ export interface GeolithEngineEvent {
   total?: number;
   /** Compression of the current archive ('store' | 'deflate' | 'mixed'). */
   mode?: string;
+  /** `cd-skip` transitions: true when skip becomes active, false when it ends. */
+  active?: boolean;
+  /** `cd-skip` end event: frames fast-forwarded during the active skip. */
+  frames?: number;
+  /** `cd-skip` end event: true when the skip aborted at its safety budget. */
+  aborted?: boolean;
 }
 
 export interface GeolithVfsDisc {

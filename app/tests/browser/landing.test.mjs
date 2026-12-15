@@ -16,6 +16,7 @@ import {
   NO_FILE_SELECTED_TEXT,
   REQUIRED_BIOS_TEXT,
   REQUIRED_ROM_TEXT,
+  SECOND_BIOS_MISSING_TEXT,
 } from '../../src/views/landing-status.ts';
 import {
   baseUrl,
@@ -80,6 +81,49 @@ async function chooseBios(files) {
 
 async function startWindowed() {
   await page.locator('[data-action="start-windowed"]').click();
+}
+
+/** Front/top-loader main zip; current MAME sets include 000-lo.lo. */
+function makeNeocdZip(
+  member = 'front-sp1.bin',
+  { withLoTables = true } = {},
+) {
+  const members = [[member, Buffer.alloc(0x20000)]];
+  if (withLoTables) members.push(['000-lo.lo', Buffer.alloc(0x10000)]);
+  return makeZip(members);
+}
+
+/** neocdz.zip: classified by neocd.bin, auxiliary 000-lo.lo optional. */
+function makeNeocdzZip({ withLoTables = true } = {}) {
+  const members = [['neocd.bin', Buffer.alloc(0x20000)]];
+  if (withLoTables) members.push(['000-lo.lo', Buffer.alloc(0x10000)]);
+  return makeZip(members);
+}
+
+/**
+ * Start hands off to #/play. CD playback needs a real disc/BIOS, so blocking
+ * the hashchange router lets a test prove Start passed landing validation
+ * without booting the player.
+ */
+async function reloadWithoutPlayerRouting() {
+  await page.addInitScript(() => {
+    const add = window.addEventListener.bind(window);
+    window.addEventListener = (type, listener, options) => {
+      if (type === 'hashchange') return;
+      add(type, listener, options);
+    };
+  });
+  await page.goto(`${baseUrl}/`);
+  await page.locator('[data-action="start-windowed"]').waitFor();
+}
+
+async function chooseDiscAndWaitForCdSystem() {
+  await chooseRom(cueFiles());
+  await waitForStatus(page, 'rom', { tone: 'ok', text: '(CD disc image)' });
+  await page.waitForFunction(() => {
+    const value = document.querySelector('#system-select')?.value ?? '';
+    return ['cdf', 'cdt', 'cdz', 'cdu'].includes(value);
+  });
 }
 
 async function activeElementMatches(selector) {
@@ -189,6 +233,196 @@ test('a CD disc image switches to a CD system and blocks on the missing BIOS', a
     await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
     'true',
   );
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a current MAME neocd.zip with 000-lo.lo is enough for cdf and Start proceeds', async () => {
+  await reloadWithoutPlayerRouting();
+  await chooseDiscAndWaitForCdSystem();
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neocd.zip', buffer: makeNeocdZip('front-sp1.bin') },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'ok', text: 'neocd.zip' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: neocd.zip',
+  );
+  const text = await statusText(page, 'bios');
+  assert.equal(text.includes(SECOND_BIOS_MISSING_TEXT), false);
+  assert.doesNotMatch(text, /second BIOS/);
+
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '#/play');
+  assert.equal(await page.locator('[data-invalid]').count(), 0);
+});
+
+test('a current MAME neocd.zip with 000-lo.lo is enough for cdt and Start proceeds', async () => {
+  await reloadWithoutPlayerRouting();
+  await chooseDiscAndWaitForCdSystem();
+  await page.selectOption('#system-select', 'cdt');
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neocd.zip', buffer: makeNeocdZip('top-sp1.bin') },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'ok', text: 'neocd.zip' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: neocd.zip',
+  );
+  assert.equal(
+    (await statusText(page, 'bios')).includes(SECOND_BIOS_MISSING_TEXT),
+    false,
+  );
+
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '#/play');
+  assert.equal(await page.locator('[data-invalid]').count(), 0);
+});
+
+test('an older neocd.zip without 000-lo.lo still needs a second BIOS and blocks Start', async () => {
+  await chooseDiscAndWaitForCdSystem();
+  await dropFiles(page, '[data-file-row="bios"]', [
+    {
+      name: 'neocd.zip',
+      buffer: makeNeocdZip('front-sp1.bin', { withLoTables: false }),
+    },
+  ]);
+  await waitForStatus(page, 'bios', {
+    tone: 'error',
+    text: SECOND_BIOS_MISSING_TEXT,
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: neocd.zip',
+  );
+
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+});
+
+test('a repacked neocd.zip with wrong-case 000-lo.lo is treated as an old set', async () => {
+  await chooseDiscAndWaitForCdSystem();
+  await dropFiles(page, '[data-file-row="bios"]', [
+    {
+      name: 'neocd.zip',
+      buffer: makeZip([
+        ['front-sp1.bin', Buffer.alloc(0x20000)],
+        ['000-LO.LO', Buffer.alloc(0x10000)],
+      ]),
+    },
+  ]);
+  await waitForStatus(page, 'bios', {
+    tone: 'error',
+    text: SECOND_BIOS_MISSING_TEXT,
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: neocd.zip',
+  );
+
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+});
+
+test('older neocd.zip plus neocdz.zip supplying 000-lo.lo still passes and Start proceeds', async () => {
+  await reloadWithoutPlayerRouting();
+  await chooseDiscAndWaitForCdSystem();
+  await dropFiles(page, '[data-file-row="bios"]', [
+    {
+      name: 'neocd.zip',
+      buffer: makeNeocdZip('front-sp1.bin', { withLoTables: false }),
+    },
+    { name: 'neocdz.zip', buffer: makeNeocdzZip() },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'ok', text: '(second BIOS)' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 2 files',
+  );
+  assert.equal(
+    (await statusText(page, 'bios')).includes(SECOND_BIOS_MISSING_TEXT),
+    false,
+  );
+
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '#/play');
+  assert.equal(await page.locator('[data-invalid]').count(), 0);
+});
+
+test('a present second BIOS is still shown and validated next to a current neocd.zip', async () => {
+  await chooseDiscAndWaitForCdSystem();
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neocd.zip', buffer: makeNeocdZip('front-sp1.bin') },
+    { name: 'neocdz.zip', buffer: makeNeocdzZip() },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'ok', text: '(second BIOS)' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-drop-summary]')?.textContent ===
+      'Added: 2 files',
+  );
+
+  // A second zip that is present is still checked like before: one without
+  // 000-lo.lo fails even though the main zip already supplies it.
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neocdz.zip', buffer: makeNeocdzZip({ withLoTables: false }) },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'error', text: BIOS_DETAILS_POINTER });
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(
+    await page.locator('[data-file-row="bios"]').getAttribute('data-invalid'),
+    'true',
+  );
+});
+
+test('cdz and cdu still require 000-lo.lo in their main neocdz.zip', async () => {
+  await chooseDiscAndWaitForCdSystem();
+  await page.selectOption('#system-select', 'cdz');
+  await dropFiles(page, '[data-file-row="bios"]', [
+    { name: 'neocdz.zip', buffer: makeNeocdzZip({ withLoTables: false }) },
+  ]);
+  await waitForStatus(page, 'bios', { tone: 'error', text: BIOS_DETAILS_POINTER });
+  assert.match(
+    (await page.locator('[data-bios-details-body]').textContent()) ?? '',
+    /000-lo\.lo/,
+  );
+  await startWindowed();
+  assert.equal(new URL(page.url()).hash, '');
+
+  await page.selectOption('#system-select', 'cdu');
+  await dropFiles(page, '[data-file-row="bios"]', [
+    {
+      name: 'neocdz.zip',
+      buffer: makeZip([
+        ['uni-bioscd33.rom', Buffer.alloc(0x20000)],
+        ['neocd.bin', Buffer.alloc(0x20000)],
+      ]),
+    },
+  ]);
+  await page.waitForFunction(() =>
+    (document.querySelector('[data-bios-details-body]')?.textContent ?? '').includes(
+      'found: uni-bioscd33.rom, neocd.bin',
+    ),
+  );
+  await waitForStatus(page, 'bios', { tone: 'error', text: BIOS_DETAILS_POINTER });
+  assert.match(
+    (await page.locator('[data-bios-details-body]').textContent()) ?? '',
+    /000-lo\.lo/,
+  );
+  await startWindowed();
   assert.equal(new URL(page.url()).hash, '');
 });
 

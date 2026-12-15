@@ -125,6 +125,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         </div>
       </div>
 
+      <div class="nw-skip-badge" data-skip-badge role="status" aria-live="polite" hidden>Skipping CD loading…</div>
+
       <button type="button" class="nw-sound-badge" data-sound-badge hidden>
         <span class="nw-sound-badge__dot" aria-hidden="true"></span>
         <span data-sound-badge-label>Sound off · retry</span>
@@ -201,6 +203,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const audioContinueAction = query<HTMLButtonElement>('[data-audio-action="continue"]');
   const soundBadge = query<HTMLButtonElement>('[data-sound-badge]');
   const soundBadgeLabel = query<HTMLSpanElement>('[data-sound-badge-label]');
+  const skipBadge = query<HTMLDivElement>('[data-skip-badge]');
   const menu = query<HTMLDivElement>('[data-menu]');
   const menuTitle = query<HTMLHeadingElement>('[data-menu-title]');
   const menuFps = query<HTMLSpanElement>('[data-menu-fps]');
@@ -235,6 +238,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let paused = false;
   let closing = false;
   let menuOpen = false;
+  /** True while the SDK reports an active CD loading-skip pump. */
+  let skipActive = false;
   let lastFps = 0;
   let engineMode: 'worker' | 'main' = 'main';
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -418,12 +423,14 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // no game masks; closePlayer()/the unmount still stop it outright.
     engine.pause();
     setStatus('PAUSED');
+    renderSkipBadge();
   }
 
   function markRunning(): void {
     paused = false;
     poller.start();
     setStatus('RUNNING');
+    renderSkipBadge();
   }
 
   function resumeGame(): void {
@@ -471,6 +478,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // The record can appear or expire while the menu is closed; ask every time
     // it opens so Load is never stale.
     void refreshStateAvailability();
+    renderSkipBadge();
     const resume = menu.querySelector<HTMLElement>('[data-menu-action="resume"]');
     resume?.focus();
     if (fromGamepad) setPadFocus(resume);
@@ -503,6 +511,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // The sound path died while the menu was up (unreachable in practice: the
     // menu suspends the context): do not resume, show the recovery overlay.
     syncAudioOverlay();
+    renderSkipBadge();
     // `<body>`/`<html>` are the edge case where nothing in the player held focus
     // when the menu opened. Neither is a usable restore target, so fall back to
     // the player instead of dropping keyboard focus out of it.
@@ -866,6 +875,19 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     overlay.setAttribute('role', alert ? 'alert' : 'status');
     overlay.setAttribute('aria-live', alert ? 'assertive' : 'polite');
     if (!audio) overlay.removeAttribute('aria-busy');
+    renderSkipBadge();
+  }
+
+  /** Show the skip snackbar only while skip runs on a visible, running game. */
+  function renderSkipBadge(): void {
+    skipBadge.hidden = !(
+      skipActive &&
+      booted &&
+      !paused &&
+      !menuOpen &&
+      overlay.hidden &&
+      !disposed
+    );
   }
 
   // --------------------------------------------------------- audio stall UI
@@ -1024,7 +1046,13 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         setProgress(ratio);
         return;
       }
+      case 'cd-skip':
+        skipActive = event.active === true;
+        renderSkipBadge();
+        return;
       case 'ready':
+        skipActive = false;
+        renderSkipBadge();
         setProgress(null);
         setOverlay('hidden');
         positionScanlines();
@@ -1036,6 +1064,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         log('core ready');
         return;
       case 'exit':
+        skipActive = false;
+        renderSkipBadge();
         log('core stopped');
         return;
       default:
@@ -1574,6 +1604,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           onAudioStalled,
           onError: (error) => {
             if (disposed) return;
+            skipActive = false;
+            renderSkipBadge();
             console.error('[neoweb] worker engine failed', error);
             setOverlay('error', 'Emulator worker failed', error.message);
           },
@@ -1640,6 +1672,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     } catch (error) {
       if (!engine) releasePreUnlockedAudio();
       if (disposed) return;
+      skipActive = false;
+      renderSkipBadge();
       const message = error instanceof Error ? error.message : String(error);
       console.error('[neoweb] engine boot failed', error);
       setStatus('ERROR');
@@ -1662,6 +1696,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   return () => {
     if (disposed) return;
     disposed = true;
+    skipActive = false;
+    skipBadge.hidden = true;
     input.releaseAll();
     input.detach();
     poller.destroy();

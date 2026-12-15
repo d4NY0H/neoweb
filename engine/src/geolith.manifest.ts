@@ -34,7 +34,7 @@ export const manifest: EngineManifest = {
       required: false,
       accept: ['.zip'],
       description:
-        'Auxiliary BIOS zip: neocdz.zip when system is cdf/cdt (supplies 000-lo.lo), or irrmaze.zip for The Irritating Maze.',
+        'Auxiliary BIOS zip: neocdz.zip for older cdf/cdt neocd.zip sets without 000-lo.lo (a current MAME neocd.zip supplies it directly), or irrmaze.zip for The Irritating Maze.',
     },
   ],
   input: 'geolith',
