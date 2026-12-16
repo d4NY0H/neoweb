@@ -1,8 +1,8 @@
-import { manifest } from './geolith.manifest.js';
-import { decideCdAuxBios, extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js';
-import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js';
-import { paceAudioClock } from './geolith.pacer.js';
-import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js';
+import { manifest } from './geolith.manifest.js?v=0.4.13';
+import { decideCdAuxBios, extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js?v=0.4.13';
+import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js?v=0.4.13';
+import { paceAudioClock } from './geolith.pacer.js?v=0.4.13';
+import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js?v=0.4.13';
 export { manifest };
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
 // the AES rate (matches geo_mixer_init()).
@@ -907,11 +907,16 @@ export async function load(config) {
             throw new Error('geolith: ROM load failed — is this a valid .neo file?');
         }
         neoFlags = mod._geowasm_neo_flags();
-        // The Irritating Maze wants its own aux BIOS (irrmaze.zip) on MVS.
+        // The Irritating Maze wants its own aux BIOS (irrmaze.zip) on MVS. A
+        // failed aux load also unloads the main BIOS in the core
+        // (geo_bios_load_aux -> geo_bios_unload), so the game cannot run on.
         if (neoFlags & DB_IRRMAZE && bios2Bytes) {
             const auxPtr = heapAlloc(mod, bios2Bytes);
-            mod._geowasm_load_bios_aux(auxPtr, bios2Bytes.length);
+            const auxOk = mod._geowasm_load_bios_aux(auxPtr, bios2Bytes.length);
             mod._free(auxPtr);
+            if (!auxOk) {
+                throw new Error('geolith: The Irritating Maze BIOS (irrmaze.zip) could not be loaded — expecting a MAME-format irrmaze.zip with an intact 236-bios.sp1');
+            }
         }
     }
     // The caller's ZIP/ROM buffer is no longer needed: cartridge data is aliased
@@ -941,6 +946,20 @@ export async function load(config) {
                 return false;
         }
     };
+    /**
+     * The battery-backed regions a save state carries, as geo_state_save_raw
+     * writes them: NVRAM and the memory card always, cartridge SRAM when the
+     * cartridge has it, CD backup RAM on CD systems. Wider than
+     * `savedataApplies`, which only names the regions persisted to OPFS.
+     */
+    const batteryRegionTypes = () => {
+        const types = [MEMTYPE_NVRAM, MEMTYPE_MEMCARD];
+        if (mod._geowasm_cartram_present() !== 0)
+            types.push(MEMTYPE_CARTRAM);
+        if (isCd)
+            types.push(MEMTYPE_CDBRAM);
+        return types;
+    };
     const readSavedataRegion = (type) => {
         const ptr = mod._geowasm_savedata_ptr(type);
         const size = mod._geowasm_savedata_size();
@@ -955,6 +974,13 @@ export async function load(config) {
     let persistChain = Promise.resolve();
     let savedataFailing = false;
     let savedataClosed = false;
+    /**
+     * Set once a core call threw (a WebAssembly trap such as `unreachable` or an
+     * out-of-bounds access). The core's state is undefined from then on: no
+     * frame runs again, nothing is written to the save files (the last good
+     * write stays on disk) and the state calls refuse.
+     */
+    let coreFault = null;
     /**
      * One event per transition into failure (and again after a later success),
      * not one per 15 s timer tick.
@@ -1058,7 +1084,10 @@ export async function load(config) {
      * interleaved writes must not land out of order). Returns the queue tail.
      */
     const persistSavedata = () => {
-        if (!persistEnabled || savedataStorageBlocked || savedataClosed) {
+        if (!persistEnabled ||
+            savedataStorageBlocked ||
+            savedataClosed ||
+            coreFault !== null) {
             return persistChain;
         }
         const pending = [];
@@ -1371,33 +1400,48 @@ export async function load(config) {
         cdSkip.frames = 0;
         cdSkip.aborted = aborted;
     };
-    const abortCdSkipOnError = (error) => {
+    /**
+     * A core call threw: stop for good instead of calling into a broken core
+     * again. The frame loop, the fast-forward pump and the savedata timer end,
+     * and one `error` event reports it (the old loop had already scheduled its
+     * next frame and threw again on every tick, with no event at all).
+     */
+    const failCore = (error, where) => {
+        if (coreFault)
+            return;
+        const detail = error instanceof Error ? error.message || error.name : String(error);
+        coreFault = new Error(`geolith: the emulator core stopped (${detail})`);
+        if (rafId)
+            hostCancelRaf(rafId);
+        rafId = 0;
         skipPumpScheduled = false;
         if (skipPumpTimer !== null) {
             clearTimeout(skipPumpTimer);
             skipPumpTimer = null;
         }
+        if (persistTimer)
+            clearInterval(persistTimer);
+        persistTimer = null;
         if (cdSkipAvailable) {
+            // Plain flag setters; a failure here must not hide the original one.
             try {
                 mod._geowasm_skip_render(0);
-            }
-            catch {
-                // keep the original pump failure
-            }
-            try {
                 mod._geowasm_cd_clear_sector_decoded();
             }
             catch {
-                // keep the original pump failure
+                // keep the original failure
             }
         }
+        cdSkip.aborted = cdSkip.active;
         cdSkip.active = false;
         cdSkip.idle = 0;
         cdSkip.frames = 0;
-        cdSkip.aborted = true;
-        const failure = error instanceof Error ? error : new Error(String(error));
-        emit({ type: 'error', error: failure });
-        console.error('geolith: CD fast-forward pump failed', failure);
+        console.error(`geolith: core call failed in the ${where}`, error);
+        emit({ type: 'error', error: coreFault });
+    };
+    const assertCoreUsable = () => {
+        if (coreFault)
+            throw coreFault;
     };
     const runCdSkipPump = () => {
         skipPumpScheduled = false;
@@ -1435,7 +1479,7 @@ export async function load(config) {
         scheduleCdSkipPump();
     };
     const scheduleCdSkipPump = () => {
-        if (!cdSkipAvailable || !cdSkip.active || !running || paused)
+        if (!cdSkipAvailable || !cdSkip.active || !running || paused || coreFault)
             return;
         if (skipPumpScheduled)
             return;
@@ -1446,7 +1490,7 @@ export async function load(config) {
                 runCdSkipPump();
             }
             catch (error) {
-                abortCdSkipOnError(error);
+                failCore(error, 'CD fast-forward pump');
             }
         }, 0);
     };
@@ -1545,9 +1589,17 @@ export async function load(config) {
         }
     };
     const tick = (now) => {
-        if (!running || paused)
+        if (!running || paused || coreFault)
             return;
         rafId = hostRaf(tick);
+        try {
+            runTick(now);
+        }
+        catch (error) {
+            failCore(error, 'frame loop');
+        }
+    };
+    const runTick = (now) => {
         pollGamepads();
         if (device === 'irrmaze') {
             mod._geowasm_input_axis(mouseDx * TRACKBALL_SCALE, mouseDy * TRACKBALL_SCALE);
@@ -1619,7 +1671,7 @@ export async function load(config) {
     };
     const instance = {
         start() {
-            if (running)
+            if (running || coreFault)
                 return;
             running = true;
             paused = false;
@@ -1644,6 +1696,9 @@ export async function load(config) {
             if (!running || !paused)
                 return;
             paused = false;
+            // A stopped core stays still: no audio, no frame loop.
+            if (coreFault)
+                return;
             // A system interruption may still be active; ignore the rejection and
             // let the next user-gesture retry or another resume finish the job.
             void audioCtx.resume().catch(() => { });
@@ -1652,6 +1707,8 @@ export async function load(config) {
                 scheduleCdSkipPump();
         },
         reset() {
+            if (coreFault)
+                return;
             resetCdSkip();
             mod._geowasm_reset(1);
         },
@@ -1713,6 +1770,7 @@ export async function load(config) {
             };
         },
         async saveState() {
+            assertCoreUsable();
             const size = mod._geowasm_state_size();
             const ptr = mod._geowasm_state_save();
             if (!ptr || !size)
@@ -1720,15 +1778,51 @@ export async function load(config) {
             return mod.HEAPU8.slice(ptr, ptr + size);
         },
         async loadState(data) {
+            assertCoreUsable();
             const size = mod._geowasm_state_size();
             if (data.length !== size) {
                 throw new Error(`geolith: state size mismatch (got ${data.length}, expected ${size})`);
             }
+            // A quick save also holds the battery-backed regions, but loading one
+            // must not roll back in-game saves made since (high scores, memory card,
+            // CD backup RAM): keep what the core holds now. The core serialises
+            // these regions as plain byte blocks and derives nothing from them on
+            // load (geo_state_load_raw, geo_cd_state_load), so writing the current
+            // bytes back over the loaded ones is safe for the core; the state
+            // format stays unchanged.
+            const kept = batteryRegionTypes().map((type) => ({
+                type,
+                bytes: readSavedataRegion(type),
+            }));
             const ptr = heapAlloc(mod, data);
-            const ok = mod._geowasm_state_load(ptr);
-            mod._free(ptr);
+            let ok = 0;
+            try {
+                ok = mod._geowasm_state_load(ptr);
+            }
+            catch (error) {
+                failCore(error, 'state load');
+                throw coreFault ?? error;
+            }
+            finally {
+                try {
+                    mod._free(ptr);
+                }
+                catch {
+                    // A trapped core can throw again here; keep the "core stopped" error.
+                }
+            }
             if (!ok)
                 throw new Error('geolith: failed to load state');
+            for (const { type, bytes } of kept) {
+                if (!bytes)
+                    continue;
+                const keptPtr = heapAlloc(mod, bytes);
+                const restored = mod._geowasm_savedata_restore(type, keptPtr, bytes.length);
+                mod._free(keptPtr);
+                if (!restored) {
+                    throw new Error(`geolith: could not keep battery RAM region ${type} across the state load`);
+                }
+            }
             // A saved state carries the core's serialized sector_decoded flag, and
             // an active in-memory JS fast-forward may still be running; resetting
             // clears the JS state and decoded flag (and restores skip_render(0)) so
