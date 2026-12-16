@@ -1194,6 +1194,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       const appRoot = document.getElementById('app') ?? root;
       enterFullscreen(appRoot);
     }
+    // The player's Close steps back onto this entry instead of pushing `#/`.
+    state.playerPushedFromLanding = true;
     location.hash = '#/play';
   }
 

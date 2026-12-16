@@ -357,6 +357,27 @@ toolsTest('status exits 2 with a stale marker when the fetch fails', () => {
   assert.match(offline.stdout, /status: offline/);
 });
 
+toolsTest('status sees upstream branch commits made after the cache was created', () => {
+  const upstream = createUpstream(['1.0.0']);
+  const repo = createWorkingRepo(upstream, pin(upstream, '1.0.0'));
+  const cache = createCache();
+  assert.equal(
+    runScript(repo, 'tools/geolith-status.sh', [], upstream.dir, cache).code,
+    0,
+  );
+
+  // New upstream work after the first run: the reused cache must fetch the
+  // branch head too, not only tags, or the status stays falsely "up to date".
+  write(path.join(upstream.dir, 'later.txt'), 'later\n');
+  git(upstream.dir, 'add', '.');
+  git(upstream.dir, 'commit', '-q', '-m', 'fixture: change after the first run');
+  const result = runScript(repo, 'tools/geolith-status.sh', [], upstream.dir, cache);
+
+  assert.equal(result.code, 4, result.stderr);
+  assert.match(result.stdout, /^unreleased commits after 1\.0\.0: 1$/m);
+  assert.match(result.stdout, /change after the first run/);
+});
+
 toolsTest('status warns when GEOLITH_REPO differs from the cache origin', () => {
   const first = createUpstream(['1.0.0']);
   const second = createUpstream(['1.0.0']);

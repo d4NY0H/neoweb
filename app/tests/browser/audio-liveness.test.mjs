@@ -602,7 +602,9 @@ test('Back to library leaves the game and returns to the landing page', async ()
 
   await page.locator('[data-overlay-back]').click();
   await page.locator('[data-action="start-windowed"]').waitFor();
-  assert.equal(await page.evaluate(() => location.hash), '#/');
+  // Close steps back onto the entry Start pushed from: the hash-less first
+  // page load here, so the library URL has no `#/play` and no `#/`.
+  assert.equal(await page.evaluate(() => location.hash), '');
 });
 
 test('the audio overlay is usable in a mobile context', async () => {

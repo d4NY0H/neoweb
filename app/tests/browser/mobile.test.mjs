@@ -299,7 +299,8 @@ test('missing Fullscreen API uses pseudo-fullscreen and leaves no stuck class', 
     ),
     false,
   );
-  assert.equal(new URL(page.url()).hash, '#/');
+  // Close steps back onto the hash-less entry Start was pressed on.
+  assert.equal(new URL(page.url()).hash, '');
 });
 
 test('landscape below 640px hides pad/face, keeps tools and shows the rotate toast', async () => {
@@ -377,5 +378,31 @@ test('pressing A highlights exactly one face button and releases cleanly', async
         .length,
     ),
     0,
+  );
+});
+
+test('every OSD group and face button sits on its own compositing layer', async () => {
+  // Owner report: on Chrome for Android (Samsung A55) pressing one face button
+  // made its neighbours flicker over the running canvas. The fix pins each OSD
+  // group and each face button to its own layer up front. Headless Chromium
+  // cannot show the flicker; this guards the CSS that prevents it.
+  await boot();
+  const layers = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('[data-osd] > *, .nw-face__btn')).map(
+      (element) => ({
+        name: element.className.split(' ')[0],
+        willChange: getComputedStyle(element).willChange,
+      }),
+    ),
+  );
+  assert.ok(layers.length >= 8, `expected the OSD groups, got ${layers.length}`);
+  for (const layer of layers) {
+    assert.equal(layer.willChange, 'transform', `${layer.name} has no own layer`);
+  }
+  // The d-pad no longer blurs the canvas behind it every frame; its own layer
+  // comes from the shared OSD rule instead.
+  assert.equal(
+    await page.evaluate(() => getComputedStyle(document.querySelector('.nw-pad')).backdropFilter),
+    'none',
   );
 });

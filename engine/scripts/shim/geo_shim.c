@@ -19,10 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/stat.h>
 
 #include <emscripten.h>
-#include <miniz.h>
 
 #include "geo.h"
 #include "geo_cd.h"
@@ -32,6 +30,9 @@
 #include "geo_m68k.h"
 #include "geo_mixer.h"
 #include "geo_neo.h"
+#include "geo_ymfm.h"
+
+#include <speex/speex_resampler.h>
 
 #define KEEPALIVE EMSCRIPTEN_KEEPALIVE
 
@@ -46,15 +47,171 @@ static uint32_t rgbabuf[LSPC_WIDTH * LSPC_SCANLINES];
 
 /* ------------------------------------------------------------------ audio */
 
-/* Per-frame interleaved stereo int16 output from the mixer. At 96kHz the
-   mixer emits ~3246 int16 values per frame; leave generous headroom. */
-static int16_t abuf[16384];
+/* Highest output rate geowasm_setup() accepts: the AudioContext sampleRate
+   ceiling in Chromium and Firefox. Higher requests are clamped so no buffer
+   below can overflow. */
+#define SHIM_MAX_SAMPLERATE 768000
+
+/* Upper bound on stereo frames the mixer emits per video frame. The mixer
+   produces mixrate / framerate frames with mixrate = rate * 60 / framerate
+   (see geowasm_setup); both framerates are above 59 Hz, so dividing by 59
+   twice over-estimates, and +2 covers the rounding of mixrate. */
+#define SHIM_MAX_FRAME_SAMPS (SHIM_MAX_SAMPLERATE * 60 / 59 / 59 + 2)
+
+/* Per-frame interleaved stereo int16 output from the mixer, sized for
+   SHIM_MAX_SAMPLERATE (~26.5k int16 values, 53 KB). */
+static int16_t abuf[SHIM_MAX_FRAME_SAMPS * 2];
 
 /* Number of int16 values the mixer produced during the last geo_exec(). */
 static size_t audio_samps = 0;
 
 static void shim_mixer_cb(size_t samps) {
     audio_samps = samps;
+}
+
+/* Output stage replacing upstream geo_mixer_resamp().
+
+   Upstream mixes CD audio through a fixed `int16_t cddabuf[2048]` in
+   geo_mixer.c, i.e. 1024 stereo frames per video frame. A CD system at
+   59.6 Hz overflows it for any output rate above ~60.6 kHz (88.2/96/192 kHz
+   devices). The core is built unmodified, so the shim installs its own copy
+   of the resample-and-mix step through the public `geo_mixer_output` hook,
+   with a CD buffer sized for SHIM_MAX_SAMPLERATE. Everything else (YM2610
+   rate, speex quality, clamping) matches upstream 0.5.1.
+
+   CDDA pull: upstream pulls one 44.1 kHz CD frame per output frame, which
+   is only right at a 44100 Hz output (the jg frontend's fixed rate). At any
+   other rate CD music would play at rate/44100 speed (+8.8 % at 48 kHz,
+   2.18x at 96 kHz). At 44100 Hz the shim keeps upstream's 1:1 pull, so the
+   output stays bit-identical; at other rates it pulls outsamps * 44100 /
+   rate CD frames per exec (fractional accumulator), resamples them to the
+   output rate with a second speex resampler and mixes them through a small
+   FIFO (see shim_cdda_mix). */
+static int16_t shim_cddabuf[SHIM_MAX_FRAME_SAMPS * 2];
+static SpeexResamplerState *shim_resampler = NULL;
+static size_t shim_mixrate = 44100;
+static double shim_framerate = FRAMERATE_AES;
+
+/* Upstream's SAMPLERATE_YM2610 (geo_mixer.c, not exported). */
+#define SHIM_SAMPLERATE_YM2610 56319
+
+/* Native CDDA rate. */
+#define SHIM_SAMPLERATE_CDDA 44100
+
+/* CDDA resampling state, used only when the output rate is not 44100 Hz.
+   shim_cdda_fifo holds resampled stereo frames not mixed yet. It is primed
+   with shim_cdda_prime frames of silence, a cushion that absorbs the +-1
+   frame jitter of the accumulator and of speex's output count, so the mix
+   never runs dry (no underrun clicks). The resampler runs every frame in CD
+   mode, also on silence, so track start, stop, loop and pause see one
+   continuous stream. */
+#define SHIM_CDDA_CHUNK 1024
+#define SHIM_CDDA_FIFO_FRAMES (SHIM_MAX_FRAME_SAMPS + 256)
+static SpeexResamplerState *shim_cdda_resampler = NULL;
+static int16_t shim_cdda_in[SHIM_CDDA_CHUNK * 2];
+static int16_t shim_cdda_fifo[SHIM_CDDA_FIFO_FRAMES * 2];
+static size_t shim_cdda_fifo_len = 0;   /* stereo frames in the FIFO */
+static size_t shim_cdda_prime = 0;      /* cushion in stereo frames */
+static uint64_t shim_cdda_acc = 0;      /* outsamps * 44100 remainder */
+static size_t shim_outrate = SHIM_SAMPLERATE_CDDA; /* device rate */
+
+/* Drop buffered CDDA and restart the resampler: on setup, reset and state
+   load, where the core's CDDA position jumps. */
+static void shim_cdda_reset(void) {
+    if (shim_cdda_resampler)
+        speex_resampler_reset_mem(shim_cdda_resampler);
+    shim_cdda_acc = 0;
+    shim_cdda_fifo_len = shim_cdda_prime;
+    memset(shim_cdda_fifo, 0, shim_cdda_prime * 2 * sizeof(int16_t));
+}
+
+/* Pull this exec's share of 44.1 kHz CDDA, resample it to the output rate
+   and add exactly `outsamps` stereo frames of it into abuf. */
+static void shim_cdda_mix(size_t outsamps) {
+    shim_cdda_acc += (uint64_t)outsamps * SHIM_SAMPLERATE_CDDA;
+    size_t need = (size_t)(shim_cdda_acc / shim_outrate);
+    shim_cdda_acc -= (uint64_t)need * shim_outrate;
+
+    while (need) {
+        spx_uint32_t n = need > SHIM_CDDA_CHUNK ? SHIM_CDDA_CHUNK : need;
+        geo_cd_read_cdda(shim_cdda_in, n);
+        need -= n;
+
+        /* Without a CD resampler (init failed) CD audio stays silent, but
+           the pull above keeps the CDDA position advancing at the right
+           speed. */
+        if (!shim_cdda_resampler)
+            continue;
+
+        const spx_int16_t *in = shim_cdda_in;
+        while (n) {
+            spx_uint32_t in_len = n;
+            spx_uint32_t out_len = SHIM_CDDA_FIFO_FRAMES - shim_cdda_fifo_len;
+            if (!out_len)
+                break; /* cannot happen with the cushion sizes used; drop */
+            speex_resampler_process_interleaved_int(shim_cdda_resampler,
+                in, &in_len, shim_cdda_fifo + shim_cdda_fifo_len * 2,
+                &out_len);
+            shim_cdda_fifo_len += out_len;
+            in += in_len * 2;
+            n -= in_len;
+            if (!in_len && !out_len)
+                break;
+        }
+    }
+
+    if (!shim_cdda_resampler)
+        return;
+
+    size_t avail = shim_cdda_fifo_len < outsamps
+        ? shim_cdda_fifo_len : outsamps;
+    for (size_t i = 0; i < avail << 1; ++i) {
+        int32_t sum = (int32_t)abuf[i] + (int32_t)shim_cdda_fifo[i];
+        if (sum > 32767)
+            sum = 32767;
+        else if (sum < -32768)
+            sum = -32768;
+        abuf[i] = (int16_t)sum;
+    }
+    /* A shortfall (should not happen) mixes as silence. */
+    shim_cdda_fifo_len -= avail;
+    memmove(shim_cdda_fifo, shim_cdda_fifo + avail * 2,
+        shim_cdda_fifo_len * 2 * sizeof(int16_t));
+}
+
+static void shim_mixer_resamp(size_t in_ym) {
+    int16_t *ybuf = geo_ymfm_get_buffer();
+    spx_uint32_t insamps = in_ym;
+    spx_uint32_t outsamps = shim_mixrate / shim_framerate;
+
+    /* Belt and braces: setup already clamps the rate so this never hits. */
+    if (outsamps > SHIM_MAX_FRAME_SAMPS)
+        outsamps = SHIM_MAX_FRAME_SAMPS;
+
+    /* Without a resampler (init failed) the YM2610 stays silent; CD audio
+       still mixes. */
+    if (shim_resampler)
+        speex_resampler_process_interleaved_int(shim_resampler,
+            (spx_int16_t*)ybuf, &insamps, (spx_int16_t*)abuf, &outsamps);
+    else
+        memset(abuf, 0, (size_t)outsamps * 2 * sizeof(int16_t));
+
+    if (ngsys.cdmode && shim_outrate != SHIM_SAMPLERATE_CDDA) {
+        shim_cdda_mix(outsamps);
+    }
+    else if (ngsys.cdmode) {
+        geo_cd_read_cdda(shim_cddabuf, outsamps);
+        for (size_t i = 0; i < outsamps << 1; ++i) {
+            int32_t sum = (int32_t)abuf[i] + (int32_t)shim_cddabuf[i];
+            if (sum > 32767)
+                sum = 32767;
+            else if (sum < -32768)
+                sum = -32768;
+            abuf[i] = (int16_t)sum;
+        }
+    }
+
+    shim_mixer_cb(outsamps << 1);
 }
 
 /* ------------------------------------------------------------------ input */
@@ -424,13 +581,26 @@ static void shim_log(int level, const char *fmt, ...) {
    so the mixer emits rate/60 stereo frames per exec; requesting
    samplerate * 60/framerate makes each exec produce samplerate/framerate
    device frames — exactly one video frame's worth of audio (this mirrors
-   upstream jg.c's SAMPLERATE_ADJUSTED). */
+   upstream jg.c's SAMPLERATE_ADJUSTED).
+
+   Rates above SHIM_MAX_SAMPLERATE are clamped (wrong pitch, but no buffer
+   overrun); no browser hands out such an AudioContext. */
 KEEPALIVE void geowasm_setup(int system, int region, int samplerate,
     int unihw) {
     /* Match geo_mixer_init(): only MVS/UNI run at the MVS rate; AES and all
        CD systems use the AES rate. */
     double framerate = (system == SYSTEM_MVS || system == SYSTEM_UNI)
         ? FRAMERATE_MVS : FRAMERATE_AES;
+    if (samplerate > SHIM_MAX_SAMPLERATE) {
+        fprintf(stderr, "[geolith-shim] sample rate %d Hz above %d Hz, "
+            "clamped\n", samplerate, SHIM_MAX_SAMPLERATE);
+        samplerate = SHIM_MAX_SAMPLERATE;
+    }
+    else if (samplerate < 1) {
+        fprintf(stderr, "[geolith-shim] invalid sample rate %d Hz, "
+            "using 48000 Hz\n", samplerate);
+        samplerate = 48000;
+    }
     size_t mixrate = (size_t)((double)samplerate * 60.0 / framerate + 0.5);
 
     cfg_system = system;
@@ -447,6 +617,45 @@ KEEPALIVE void geowasm_setup(int system, int region, int samplerate,
     geo_mixer_init();
     geo_mixer_set_buffer(abuf);
     geo_mixer_set_callback(shim_mixer_cb);
+
+    /* Swap in the shim's output stage (see shim_mixer_resamp) and free the
+       upstream resampler it no longer uses. Nothing else in the core resets
+       geo_mixer_output; only geo_mixer_set_raw() would, and the shim never
+       calls it. */
+    geo_mixer_deinit();
+    if (shim_resampler)
+        speex_resampler_destroy(shim_resampler);
+    int spx_err = 0;
+    shim_resampler = speex_resampler_init(2, SHIM_SAMPLERATE_YM2610,
+        (spx_uint32_t)mixrate, 7, &spx_err);
+    if (!shim_resampler)
+        fprintf(stderr, "[geolith-shim] speex_resampler_init failed (%d)\n",
+            spx_err);
+    shim_mixrate = mixrate;
+    shim_framerate = framerate;
+
+    /* CDDA resampler (see shim_cdda_mix): 44.1 kHz to the device rate, at
+       the same speex quality as the YM2610 path. The cushion covers one
+       input frame of accumulator jitter in output frames, twice, plus four
+       frames for speex's own rounding. */
+    if (shim_cdda_resampler) {
+        speex_resampler_destroy(shim_cdda_resampler);
+        shim_cdda_resampler = NULL;
+    }
+    shim_outrate = (size_t)samplerate;
+    shim_cdda_prime = 0;
+    if (shim_outrate != SHIM_SAMPLERATE_CDDA) {
+        shim_cdda_resampler = speex_resampler_init(2, SHIM_SAMPLERATE_CDDA,
+            (spx_uint32_t)shim_outrate, 7, &spx_err);
+        if (!shim_cdda_resampler)
+            fprintf(stderr, "[geolith-shim] CDDA speex_resampler_init failed "
+                "(%d), CD audio muted\n", spx_err);
+        shim_cdda_prime = 2 * ((shim_outrate + SHIM_SAMPLERATE_CDDA - 1) /
+            SHIM_SAMPLERATE_CDDA) + 4;
+    }
+    shim_cdda_reset();
+
+    geo_mixer_output = &shim_mixer_resamp;
 
     geo_lspc_set_palette(0); /* resistor network palette */
     geo_lspc_set_buffer(vbuf);
@@ -495,48 +704,6 @@ KEEPALIVE uint32_t geowasm_neo_flags(void) {
 }
 
 /* ------------------------------------------------------------------ CD */
-
-/* Unpack a zip of disc files (.cue + .bin) into MEMFS /disc/. Nested paths
-   are flattened to basenames so the cue's file references resolve.
-   Returns the number of files extracted, 0 on failure. */
-KEEPALIVE int geowasm_disc_unzip(void *data, size_t size) {
-    mz_zip_archive zip;
-    memset(&zip, 0, sizeof(zip));
-    if (!mz_zip_reader_init_mem(&zip, data, size, 0))
-        return 0;
-
-    mkdir("/disc", 0777);
-    int extracted = 0;
-    mz_uint n = mz_zip_reader_get_num_files(&zip);
-    for (mz_uint i = 0; i < n; ++i) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(&zip, i, &st))
-            continue;
-        if (st.m_is_directory)
-            continue;
-
-        size_t fsz = 0;
-        void *fdata = mz_zip_reader_extract_to_heap(&zip, i, &fsz, 0);
-        if (!fdata)
-            continue;
-
-        const char *base = strrchr(st.m_filename, '/');
-        base = base ? base + 1 : st.m_filename;
-
-        char path[512];
-        snprintf(path, sizeof(path), "/disc/%s", base);
-        FILE *f = fopen(path, "wb");
-        if (f) {
-            fwrite(fdata, 1, fsz, f);
-            fclose(f);
-            extracted++;
-        }
-        free(fdata);
-    }
-
-    mz_zip_reader_end(&zip);
-    return extracted;
-}
 
 /* ------------------------------------------------------- VFS (disc files)
 
@@ -782,6 +949,7 @@ KEEPALIVE void geowasm_cd_clear_sector_decoded(void) {
 KEEPALIVE void geowasm_reset(int hard) {
     trackball_x = trackball_y = 0;
     geo_reset(hard);
+    shim_cdda_reset();
 }
 
 /* Run one frame. Returns the number of int16 audio values now in abuf. */
@@ -894,7 +1062,11 @@ KEEPALIVE const void* geowasm_state_save(void) {
 }
 
 KEEPALIVE int geowasm_state_load(const void *data) {
-    return geo_state_load_raw(data);
+    int ok = geo_state_load_raw(data);
+    /* The CDDA position comes from the state; drop audio resampled from
+       the old position. */
+    shim_cdda_reset();
+    return ok;
 }
 
 /* -------------------------------------------------------------- save data */

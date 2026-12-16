@@ -1,6 +1,6 @@
 import { manifest } from './geolith.manifest.js';
 import { decideCdAuxBios, extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js';
-import { CD_SKIP_IDLE_FRAMES, CD_SKIP_SLICE_MS, noteCdSkipNormalFrame, } from './geolith.cdskip.js';
+import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js';
 import { paceAudioClock } from './geolith.pacer.js';
 import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js';
 export { manifest };
@@ -1137,13 +1137,16 @@ export async function load(config) {
     // slices. There is no CD-player-vs-game distinction: any decoded CD data
     // sector starts fast-forward immediately on the next displayed slot (no
     // warm-up, cooldown or budget). Fast-forward keeps running through load
-    // bursts and ends after 30 consecutive frames with no decoded data sector.
+    // bursts; once a frame decodes no data sector it ends at the first frame
+    // that produces sound (that frame's audio is played, not discarded), or
+    // after 30 consecutive frames with no decoded data sector if the game stays
+    // silent.
     // Fast-forward renders every emulated frame into vbuf (`skip_render` stays
     // 0, nothing clears or freezes the framebuffer): the 60 Hz display tick
     // presents the latest loading animation/progress frame at high speed while
-    // the pump runs ahead. Fast-forward audio is discarded; each displayed tick
-    // emits one frame of silence so the pacer and audio ring keep their
-    // real-time cadence.
+    // the pump runs ahead. Fast-forward audio is discarded (except the one
+    // audible frame that ends it); each displayed tick emits one frame of
+    // silence so the pacer and audio ring keep their real-time cadence.
     // The emulation runs in its own yielding timer pump so it is sped up by
     // CPU throughput rather than a fixed per-display-tick budget (a 6 ms budget
     // at 60 Hz ran one frame per tick on slow devices: no speedup and a stalled
@@ -1151,7 +1154,8 @@ export async function load(config) {
     // browsers) keeps input/pause/messages serviced and leaves rAF/worker ticks
     // responsive; desktop duty is ~2/3 and a slow phone still runs one frame per
     // slice (~70% duty). The 30-frame idle threshold bridges the measured
-    // 20-frame sector gap during a real CD load (tumblepop).
+    // 20-frame silent sector gap during a real CD load (tumblepop); the
+    // measured loads are silent, so the sound check does not cut them short.
     //
     // Fast-forward emits no engine events (no badge); state is exposed through
     // `getLatencyStats().cdSkip` for diagnostics. Pausing only suspends the
@@ -1226,11 +1230,25 @@ export async function load(config) {
             // Render every emulated frame so the display tick shows the latest
             // loading animation/progress frame instead of a frozen or blank vbuf.
             mod._geowasm_skip_render(0);
-            mod._geowasm_exec();
+            const samps = mod._geowasm_exec();
             cdSkip.frames++;
             const decoded = mod._geowasm_cd_sector_decoded() !== 0;
-            cdSkip.idle = decoded ? 0 : cdSkip.idle + 1;
-            if (cdSkip.idle >= CD_SKIP_IDLE_FRAMES) {
+            // A decoded frame never ends fast-forward, so only frames after the
+            // load has paused need their samples scanned.
+            const ptr = mod._geowasm_audio_ptr() >> 1;
+            const audible = !decoded && samps > 0 && cdSkipFrameAudible(mod.HEAP16, ptr, samps);
+            const step = noteCdSkipPumpFrame(cdSkip.idle, decoded, audible);
+            cdSkip.idle = step.idle;
+            if (step.keepAudio && audioCtx.state === 'running') {
+                // First audible frame after loading: play it, so the start of the
+                // title/level music is not lost. It counts as a produced frame, so
+                // the pacer runs one frame less and the queue depth stays unchanged.
+                const chunk = mod.HEAP16.slice(ptr, ptr + samps);
+                sink.port.postMessage(chunk, [chunk.buffer]);
+                enqueuedFrames += samps >> 1;
+                framesProduced++;
+            }
+            if (step.finish) {
                 finishCdSkip(false);
                 return;
             }

@@ -710,6 +710,12 @@ code {
   pointer-events: auto;
   opacity: var(--nw-osd-alpha);
   transition: opacity 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Every OSD group gets its own, stable compositing layer above the canvas
+     that repaints each frame. Without it, Chrome on Android (seen on a
+     Samsung A55) re-rasterised the face cluster when one button's press
+     transition started and the unpressed neighbours flickered; the d-pad,
+     which already had a layer through its backdrop-filter, did not. */
+  will-change: transform;
 }
 
 .nw-osd > .is-active { opacity: var(--nw-osd-alpha-press); }
@@ -724,7 +730,9 @@ code {
   border-radius: 50%;
   background: var(--nw-osd-fill);
   box-shadow: var(--nw-osd-shadow);
-  backdrop-filter: blur(6px) saturate(120%);
+  /* No backdrop-filter: a blur re-sampled the canvas under the pad on every
+     frame. The pad keeps its own layer through the shared OSD rule above and
+     looks like the face buttons, which never had a blur. */
   touch-action: none;
 }
 
@@ -816,6 +824,9 @@ code {
     border-color 120ms,
     box-shadow 120ms,
     transform 120ms;
+  /* The press scales the button: keep it on its own layer from the start so
+     the transition never promotes or demotes a layer next to its siblings. */
+  will-change: transform;
 }
 
 .nw-face__btn--a { --nw-face-color: var(--nw-btn-a); bottom: 0; left: calc(50% - var(--nw-face) / 2); }

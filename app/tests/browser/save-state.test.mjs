@@ -726,6 +726,41 @@ test('a blocked IndexedDB is reported without crashing the player', async () => 
   assert.equal(await status(), 'RUNNING');
 });
 
+for (const [label, search] of [['worker engine', ''], ['?engine=main', '?engine=main']]) {
+  test(`a persist() prompt that never answers does not hang Save or Load (${label})`, async () => {
+    // Firefox answers navigator.storage.persist() with a permission prompt that
+    // can stay open forever; the store must not wait on it.
+    await page.addInitScript(() => {
+      window.__persistCalls = 0;
+      Object.defineProperty(navigator.storage, 'persist', {
+        configurable: true,
+        value: () => {
+          window.__persistCalls += 1;
+          return new Promise(() => {});
+        },
+      });
+    });
+
+    await page.goto(`${baseUrl}/${search}`);
+    await chooseSyntheticCartridge();
+    await bootToPlayer();
+    await openMenu();
+    assert.match(await hint().textContent(), /No save state for this game yet/);
+
+    await activateAndClose('state-save');
+    await waitForToast('State saved');
+    assert.equal((await readRecords()).length, 1);
+
+    await openMenu();
+    await waitForLoadEnabled();
+    await activateAndClose('state-load');
+    await waitForToast('State loaded');
+    assert.equal(await status(), 'RUNNING');
+    // Persistence was still requested (once), just not awaited.
+    assert.equal(await page.evaluate(() => window.__persistCalls), 1);
+  });
+}
+
 test('the Session reset action is labelled Reset game and still closes the menu', async () => {
   await page.goto(`${baseUrl}/`);
   await chooseSyntheticCartridge();

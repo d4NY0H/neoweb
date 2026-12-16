@@ -1098,7 +1098,27 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     state.engine = null;
     setStatus('STOPPED');
     log('closed');
-    location.hash = '#/';
+    leaveToLibrary();
+  }
+
+  /**
+   * Return to the library without growing the history. When Start pushed this
+   * `#/play` entry, step back onto the landing entry below it (one entry per
+   * game in total); otherwise (dev fixture, no landing entry) replace this one.
+   * Either way Back from the library never lands on a dead player.
+   */
+  function leaveToLibrary(): void {
+    if (state.playerPushedFromLanding) {
+      state.playerPushedFromLanding = false;
+      history.back();
+      // history.back() is asynchronous and could be swallowed (e.g. a page
+      // that rewrote its history); never leave the user on a closed player.
+      window.setTimeout(() => {
+        if (!disposed && location.hash.startsWith('#/play')) location.replace('#/');
+      }, 1000);
+      return;
+    }
+    location.replace('#/');
   }
 
   // ------------------------------------------------------------------ wiring
@@ -1662,6 +1682,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   return () => {
     if (disposed) return;
     disposed = true;
+    // Left through Back/Forward or a hash change: the landing entry below is
+    // no longer known to be directly behind the next player.
+    state.playerPushedFromLanding = false;
     input.releaseAll();
     input.detach();
     poller.destroy();

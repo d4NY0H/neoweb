@@ -5,7 +5,8 @@
  * assets to exercise end to end, so the trigger decision is tested through
  * the pure helper the SDK imports (`engine/src/geolith.cdskip.ts`) and the
  * runtime rules (always-on decoded-sector trigger, rendered frames, no events,
- * idle-30 end, pump error guard, reset/error cleanup) are pinned against the
+ * first-sound end with an idle-30 upper bound, pump error guard, reset/error
+ * cleanup) are pinned against the
  * source and shipped artifacts.
  */
 
@@ -18,7 +19,9 @@ import * as cdSkipModule from '../../engine/src/geolith.cdskip.ts';
 import {
   CD_SKIP_IDLE_FRAMES,
   CD_SKIP_SLICE_MS,
+  cdSkipFrameAudible,
   noteCdSkipNormalFrame,
+  noteCdSkipPumpFrame,
 } from '../../engine/src/geolith.cdskip.ts';
 
 const repoRoot = path.resolve(
@@ -73,6 +76,76 @@ test('CD fast-forward starts immediately on any decoded data sector', () => {
   );
 });
 
+// Replay a per-frame (decoded, audible) timeline through the pump decision
+// the way the SDK does and return the frame index fast-forward ends on.
+function replayPump(frames) {
+  let idle = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const [decoded, audible] = frames[i];
+    const step = noteCdSkipPumpFrame(idle, decoded, audible);
+    idle = step.idle;
+    if (step.finish) return { end: i, keepAudio: step.keepAudio };
+  }
+  return { end: -1, keepAudio: false };
+}
+
+const run = (n, decoded, audible) => Array.from({ length: n }, () => [decoded, audible]);
+
+test('fast-forward ends on the first audible frame after loading', () => {
+  // Shape of the measured Tumble Pop CDZ load: silent bursts with silent
+  // gaps up to 20 frames, then 12 silent frames and the title music.
+  const tumblepop = [
+    ...run(20, true, false),
+    ...run(20, false, false),
+    ...run(6, true, false),
+    ...run(7, false, false),
+    ...run(733, true, false),
+    ...run(12, false, false),
+    ...run(5, false, true),
+  ];
+  const end = replayPump(tumblepop);
+  assert.equal(end.end, tumblepop.length - 5, 'ends on the first audible frame');
+  assert.equal(end.keepAudio, true, 'the first audible frame is played');
+
+  // Sound while data is still being decoded keeps the load fast-forwarded.
+  const loudLoad = [...run(50, true, true), ...run(3, false, false), ...run(1, false, true)];
+  assert.equal(replayPump(loudLoad).end, 53);
+
+  // Silence (including gaps longer than any measured one, below 30) never
+  // ends a load early.
+  const silentGaps = [...run(10, true, false), ...run(29, false, false), ...run(10, true, false)];
+  assert.equal(replayPump(silentGaps).end, -1);
+
+  // A silent game start still ends after the idle upper bound and plays
+  // nothing from the skipped frames.
+  const silentStart = [...run(40, true, false), ...run(100, false, false)];
+  const silent = replayPump(silentStart);
+  assert.equal(silent.end, 40 + CD_SKIP_IDLE_FRAMES - 1);
+  assert.equal(silent.keepAudio, false);
+
+  // An audible frame on the very first idle frame ends immediately.
+  assert.deepEqual(noteCdSkipPumpFrame(0, false, true), {
+    idle: 1,
+    finish: true,
+    keepAudio: true,
+  });
+  assert.deepEqual(noteCdSkipPumpFrame(17, true, true), {
+    idle: 0,
+    finish: false,
+    keepAudio: false,
+  });
+});
+
+test('audible check has no threshold and respects the frame window', () => {
+  const buf = new Int16Array([5, 0, 0, 0, 0, 1, 0, 0]);
+  assert.equal(cdSkipFrameAudible(buf, 1, 4), false);
+  assert.equal(cdSkipFrameAudible(buf, 1, 5), true, 'a single LSB counts');
+  assert.equal(cdSkipFrameAudible(buf, 0, 1), true);
+  assert.equal(cdSkipFrameAudible(buf, 6, 2), false);
+  assert.equal(cdSkipFrameAudible(buf, 6, 0), false);
+  assert.equal(cdSkipFrameAudible(new Int16Array([-1]), 0, 1), true);
+});
+
 test('SDK triggers on decoded sectors with no gate, safeguards or events', () => {
   const slotStart = sdk.indexOf('const runCdSkipSlot = ');
   const slotEnd = sdk.indexOf('const runFrames = ', slotStart);
@@ -111,7 +184,7 @@ test('SDK triggers on decoded sectors with no gate, safeguards or events', () =>
   );
 });
 
-test('fast-forward renders every frame, ends on idle-30 and leaves no core patch', () => {
+test('fast-forward renders every frame, ends on first sound or idle-30 and leaves no core patch', () => {
   assert.doesNotMatch(sdk, /clear_frame/);
   assert.doesNotMatch(shim, /geowasm_clear_frame/);
   assert.doesNotMatch(shim, /geowasm_cd_game_started|geo_cd_game_started/);
@@ -154,7 +227,8 @@ test('fast-forward renders every frame, ends on idle-30 and leaves no core patch
   assert.doesNotMatch(slotBody, /clear/i);
 
   // The pump renders every emulated frame (skip_render 0), never frozen, and
-  // ends after 30 consecutive frames without a decoded data sector.
+  // ends through the pure pump decision (first audible frame after loading,
+  // or 30 consecutive frames without a decoded data sector).
   const pumpBody = sliceBetween('const runCdSkipPump = ', 'const scheduleCdSkipPump = ');
   assert.match(pumpBody, /mod\._geowasm_skip_render\(0\);/);
   assert.doesNotMatch(pumpBody, /_geowasm_skip_render\(1\)/);
@@ -162,9 +236,25 @@ test('fast-forward renders every frame, ends on idle-30 and leaves no core patch
     pumpBody.indexOf('_geowasm_skip_render(0)') <
       pumpBody.indexOf('_geowasm_exec()'),
   );
+  assert.match(pumpBody, /const samps = mod\._geowasm_exec\(\);/);
   assert.match(
     pumpBody,
-    /const decoded = mod\._geowasm_cd_sector_decoded\(\) !== 0;\s*cdSkip\.idle = decoded \? 0 : cdSkip\.idle \+ 1;\s*if \(cdSkip\.idle >= CD_SKIP_IDLE_FRAMES\) \{\s*finishCdSkip\(false\);\s*return;\s*\}/,
+    /const audible =\s*!decoded && samps > 0 && cdSkipFrameAudible\(mod\.HEAP16, ptr, samps\);/,
+  );
+  assert.match(
+    pumpBody,
+    /const step = noteCdSkipPumpFrame\(cdSkip\.idle, decoded, audible\);\s*cdSkip\.idle = step\.idle;/,
+  );
+  // The audible frame is played and counted as produced, so the pacer's
+  // queue depth does not grow by a frame.
+  assert.match(
+    pumpBody,
+    /if \(step\.keepAudio && audioCtx\.state === 'running'\) \{[\s\S]*?sink\.port\.postMessage\(chunk, \[chunk\.buffer\]\);\s*enqueuedFrames \+= samps >> 1;\s*framesProduced\+\+;\s*\}/,
+  );
+  assert.match(pumpBody, /if \(step\.finish\) \{\s*finishCdSkip\(false\);\s*return;\s*\}/);
+  assert.ok(
+    pumpBody.indexOf('step.keepAudio') < pumpBody.indexOf('finishCdSkip(false)'),
+    'the audible frame is queued before fast-forward ends',
   );
   assert.doesNotMatch(pumpBody, /CD_SKIP_MAX_FRAMES|skippedFrames|budget/i);
 
@@ -190,9 +280,10 @@ test('fast-forward renders every frame, ends on idle-30 and leaves no core patch
 });
 
 test('SDK keeps idle/slice, lifecycle cleanup, stats and silence pacing', () => {
-  for (const symbol of ['CD_SKIP_IDLE_FRAMES', 'CD_SKIP_SLICE_MS']) {
-    assert.match(sdk, new RegExp(symbol));
-  }
+  // The idle bound lives in the pure pump decision; the SDK keeps the slice.
+  assert.match(sdk, /CD_SKIP_SLICE_MS/);
+  assert.match(sdk, /noteCdSkipPumpFrame/);
+  assert.match(triggerSource, /next >= CD_SKIP_IDLE_FRAMES/);
   assert.equal((sdk.match(/resetCdSkip\(\);/g) ?? []).length, 3);
   const loadBody = sdk.slice(
     sdk.indexOf('async loadState('),
@@ -263,6 +354,9 @@ test('shipped fast-forward artifacts match the new contract', () => {
   assert.match(shippedTrigger, /export function noteCdSkipNormalFrame\(decoded\)/);
   assert.match(shippedTrigger, /start: decoded/);
   assert.match(shippedTrigger, /CD_SKIP_IDLE_FRAMES = 30/);
+  assert.match(shippedTrigger, /export function noteCdSkipPumpFrame\(idle, decoded, audible\)/);
+  assert.match(shippedTrigger, /export function cdSkipFrameAudible\(samples, start, count\)/);
+  assert.match(shippedSdk, /noteCdSkipPumpFrame\(cdSkip\.idle, decoded, audible\)/);
   assert.match(shippedTrigger, /CD_SKIP_SLICE_MS = 6/);
   assert.doesNotMatch(
     shippedTrigger,

@@ -95,7 +95,10 @@ if [ ! -d "${CHDR_DIR}/.git" ]; then
     git clone "${LIBCHDR_REPO}" "${CHDR_DIR}"
 fi
 git -C "${CHDR_DIR}" fetch --quiet origin "${LIBCHDR_REF}" || true
-git -C "${CHDR_DIR}" checkout --quiet "${LIBCHDR_REF}"
+# Same force-reset as the core: libchdr is compiled into the wasm too, so a
+# local edit or a dirty tree in the clone must not survive into a build.
+git -C "${CHDR_DIR}" checkout --quiet --force --detach "${LIBCHDR_REF}"
+git -C "${CHDR_DIR}" reset --hard --quiet "${LIBCHDR_REF}"
 
 cd "${SRC_DIR}"
 

@@ -114,13 +114,35 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+/**
+ * Ask once per page for persistent storage, fire-and-forget. Browsers may evict
+ * site data under pressure (notably iOS); persistence is a hint, not a
+ * guarantee. Firefox answers `persist()` with a permission prompt that can stay
+ * open indefinitely, so nothing (open, save, load) may wait on it.
+ */
+let persistenceRequested = false;
+
+function requestPersistence(): void {
+  if (persistenceRequested) return;
+  persistenceRequested = true;
+  try {
+    const pending = navigator.storage?.persist?.();
+    void pending?.catch(() => {
+      // ignore: the store still works for this session
+    });
+  } catch {
+    // ignore: the store still works for this session
+  }
+}
+
 export class StateStore {
   private constructor(private readonly db: IDBDatabase) {}
 
   /**
    * Open (or create) the database. `onInvalidate` runs when another tab
    * upgrades or the connection closes, so the caller can drop its cached
-   * store instead of using a dead one. Persistence is requested best-effort.
+   * store instead of using a dead one. Persistence is requested best-effort
+   * and never awaited.
    */
   static async open(onInvalidate?: () => void): Promise<StateStore> {
     const db = await openDatabase();
@@ -136,13 +158,7 @@ export class StateStore {
       invalidate();
     };
     db.onclose = invalidate;
-    try {
-      // Browsers may evict site data under pressure (notably iOS). Persistence
-      // is a hint, not a guarantee; the save itself never waits on it.
-      await navigator.storage?.persist?.();
-    } catch {
-      // ignore: the store still works for this session
-    }
+    requestPersistence();
     return new StateStore(db);
   }
 

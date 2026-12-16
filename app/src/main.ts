@@ -18,6 +18,12 @@ export interface AppState {
   coreOptions: CoreOptions;
   engine: GeolithEngine | null;
   audioContext: AudioContext | null;
+  /**
+   * True while the current `#/play` entry was pushed by the landing page's
+   * Start in this document, so the entry below it is the landing page. Closing
+   * the game then goes back to that entry instead of pushing a new one.
+   */
+  playerPushedFromLanding: boolean;
 }
 
 export const appState: AppState = {
@@ -26,6 +32,7 @@ export const appState: AppState = {
   coreOptions: readCoreOptions(),
   engine: null,
   audioContext: null,
+  playerPushedFromLanding: false,
 };
 
 type ViewName = 'landing' | 'player';
@@ -43,6 +50,19 @@ function routeFromHash(): ViewName {
   return route === 'play' ? 'player' : 'landing';
 }
 
+/**
+ * The landing page clears the game when it is shown again, so a `#/play`
+ * entry reached through Back/Forward, a reload or a bookmark has nothing to
+ * boot. Such an entry never shows a "No ROM selected" error: reached from the
+ * library it is stepped back over, on a fresh load it is replaced by the
+ * library.
+ */
+function hasGameSelected(state: AppState): boolean {
+  return state.files.rom !== null || state.files.disc.length > 0;
+}
+
+const LANDING_TITLE = 'neoweb — Neo Geo in the browser';
+
 const rootElement = document.getElementById('app');
 if (!rootElement) {
   throw new Error('neoweb: #app root element is missing from index.html');
@@ -52,7 +72,21 @@ const root: HTMLElement = rootElement;
 let cleanupCurrentView: ViewCleanup | null = null;
 
 function renderRoute(): void {
-  const next = routeFromHash();
+  let next = routeFromHash();
+  const onLanding = cleanupCurrentView !== null && root.dataset.view === 'landing';
+  if (next === 'player' && !hasGameSelected(appState)) {
+    // Forward from the library onto a stale entry: step back to the library
+    // entry we came from. Replacing instead would leave two library entries,
+    // and one Back press would do nothing visible.
+    if (onLanding) {
+      history.back();
+      return;
+    }
+    history.replaceState(history.state, '', '#/');
+    next = 'landing';
+  }
+  // Already showing the library (e.g. after the step back): keep it as it is.
+  if (next === 'landing' && onLanding) return;
 
   if (cleanupCurrentView) {
     try {
@@ -65,10 +99,9 @@ function renderRoute(): void {
 
   root.replaceChildren();
   root.dataset.view = next;
+  // Default title first: a view may set its own (the player names the game).
+  document.title = next === 'player' ? 'neoweb — Player' : LANDING_TITLE;
   cleanupCurrentView = views[next](root, appState);
-
-  document.title =
-    next === 'player' ? 'neoweb — Player' : 'neoweb — Neo Geo in the browser';
 }
 
 /**
@@ -77,7 +110,12 @@ function renderRoute(): void {
  * Resolves to null in production and in normal dev sessions.
  */
 async function bootstrap(): Promise<void> {
-  if (await ensureCrossOriginIsolation()) return;
+  try {
+    if (await ensureCrossOriginIsolation()) return;
+  } catch (error) {
+    // Isolation is an optimisation (worker engine); never a reason to stay blank.
+    console.warn('[neoweb] cross-origin isolation check failed', error);
+  }
   try {
     if (import.meta.env.DEV) {
       const { applyDevFixture } = await import('./dev-fixtures');
