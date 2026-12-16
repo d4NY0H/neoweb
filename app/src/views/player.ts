@@ -78,6 +78,37 @@ const SCANLINES_KEY = 'neoweb.crt.scanlines';
 const FORCE_MAIN_ENGINE =
   new URLSearchParams(location.search).get('engine') === 'main';
 
+/**
+ * Upper bound for a main-thread engine's final savedata write after
+ * destroy(); matches the worker path's cap. The SDK emits `exit` once the
+ * write settled (milliseconds normally).
+ */
+const MAIN_EXIT_FLUSH_TIMEOUT_MS = 10000;
+
+/**
+ * Settles when the previous main-thread engine emitted `exit` (its final
+ * savedata write settled) or the cap ran out. The next main-thread boot waits
+ * for it, so it cannot restore save files the old instance is still writing
+ * and later overwrite that last save. The worker path has the same guard in
+ * worker-engine.ts.
+ */
+let previousMainEngineExit: Promise<void> = Promise.resolve();
+
+/**
+ * Destroy a main-thread engine and publish its bounded exit as
+ * `previousMainEngineExit`. `exited` must resolve on the instance's `exit`.
+ */
+function destroyMainEngine(instance: GeolithEngine, exited: Promise<void>): void {
+  previousMainEngineExit = new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, MAIN_EXIT_FLUSH_TIMEOUT_MS);
+    void exited.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  instance.destroy();
+}
+
 type OverlayMode = 'loading' | 'error' | 'audio' | 'hidden';
 
 function readStored(key: string): string | null {
@@ -229,6 +260,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const hasFinePointer = window.matchMedia('(pointer: fine) and (hover: hover)').matches;
 
   let engine: GeolithEngine | null = null;
+  /** Resolves on `exit` of the main-thread `engine`; null on the worker path. */
+  let mainEngineExited: Promise<void> | null = null;
   let osd: OsdHandle | null = null;
   let disposed = false;
   let booted = false;
@@ -252,6 +285,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   /** The current game has a record this core can load. */
   let loadStateReady = false;
   let stateStorePromise: Promise<StateStore> | null = null;
+  /** The menu opened on `pagehide` without asking IndexedDB; ask on return. */
+  let stateRefreshDeferred = false;
   /** Set once at boot from file metadata plus a bounded content sample. */
   let gameFingerprint: string | null = null;
 
@@ -449,8 +484,11 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   /**
    * Open the menu. `fromGamepad` applies the pad-only highlight class; the
    * Start+Select combo uses it, keyboard/mouse opens rely on `:focus-visible`.
+   * `refreshState` is false only from `pagehide`: IndexedDB work started while
+   * the page unloads can keep it out of the bfcache, so the lookup is deferred
+   * to `pageshow` / the tab becoming visible again.
    */
-  function openMenu(fromGamepad = false): void {
+  function openMenu(fromGamepad = false, refreshState = true): void {
     if (disposed || closing || !booted || menuOpen) return;
     // The audio overlay is a modal decision; the menu must not stack on it and
     // offer a Resume that would silently bypass recovery. A recovery in flight
@@ -470,7 +508,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     updateMenuState();
     // The record can appear or expire while the menu is closed; ask every time
     // it opens so Load is never stale.
-    void refreshStateAvailability();
+    stateRefreshDeferred = !refreshState;
+    if (refreshState) void refreshStateAvailability();
     const resume = menu.querySelector<HTMLElement>('[data-menu-action="resume"]');
     resume?.focus();
     if (fromGamepad) setPadFocus(resume);
@@ -998,6 +1037,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     showToast(`Still no sound: ${result.reason}.`, 5000);
   }
 
+  let coreReady = false;
+  let savedataNotice: string | null = null;
+
   function handleEngineEvent(event: GeolithEngineEvent): void {
     if (disposed) return;
     switch (event.type) {
@@ -1031,12 +1073,23 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         showDegradedNotice();
         syncConnectedGamepad();
         setStatus('RUNNING');
-        if (hasFinePointer) showToast('Esc or M opens the menu.', 4500);
+        coreReady = true;
+        if (savedataNotice) showToast(savedataNotice, 8000);
+        else if (hasFinePointer) showToast('Esc or M opens the menu.', 4500);
         if (document.visibilityState === 'hidden') openMenu();
         log('core ready');
         return;
       case 'exit':
         log('core stopped');
+        return;
+      case 'savedata-error':
+        // The engine reports each transition into failure once, not every
+        // retry. Persistent: the player must know progress may not stick.
+        console.warn('[neoweb] save data:', event.message);
+        savedataNotice = `Game save data problem: ${event.message ?? 'unknown error'}`;
+        // A restore problem arrives during boot; the ready handler shows it
+        // instead of the menu hint so the boot toast cannot hide it.
+        if (coreReady) showToast(savedataNotice, 8000);
         return;
       default:
         log('event', event);
@@ -1068,6 +1121,21 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     showToast('Gamepad disconnected — touch controls shown.', 4000);
   }
 
+  /**
+   * Destroy the running engine. A main-thread one also publishes its bounded
+   * exit so the next main-thread boot waits for its final savedata write.
+   */
+  function destroyEngine(target: GeolithEngine): void {
+    const exited = mainEngineExited;
+    mainEngineExited = null;
+    try {
+      if (exited) destroyMainEngine(target, exited);
+      else target.destroy();
+    } catch (error) {
+      console.warn('[neoweb] engine destroy failed', error);
+    }
+  }
+
   // --------------------------------------------------------------- close flow
   async function closePlayer(): Promise<void> {
     if (closing) return;
@@ -1088,11 +1156,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     exitFullscreen();
     audioEngine = null;
     if (engine) {
-      try {
-        engine.destroy();
-      } catch (error) {
-        console.warn('[neoweb] engine destroy failed', error);
-      }
+      destroyEngine(engine);
       engine = null;
     }
     state.engine = null;
@@ -1319,18 +1383,55 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   playerElement.addEventListener('contextmenu', (event) => event.preventDefault());
   playerElement.addEventListener('dragstart', (event) => event.preventDefault());
 
+  /**
+   * The page may be discarded after this (tab closed, reload, navigation,
+   * mobile tab killed in the background): pause the game, which also writes
+   * changed savedata, and ask for a write in case it was already paused.
+   * The write starts here; no browser guarantees it finishes once the page
+   * unloads, which is why the engine also writes on pause and every 15 s.
+   */
+  function pauseAndFlushForHide(event?: Event): void {
+    if (!booted || closing || !engine) return;
+    // The audio overlay is already a paused modal: do not stack the menu, and
+    // do not interrupt a recovery that is already running.
+    if (!menuOpen && !audioStalled && !audioRecoveryBusy) {
+      openMenu(false, event?.type !== 'pagehide');
+    }
+    try {
+      void engine.flushSavedata();
+    } catch (error) {
+      console.warn('[neoweb] savedata flush failed', error);
+    }
+  }
+
   const onVisibilityChange = (): void => {
-    if (document.visibilityState === 'hidden' && booted && !menuOpen && !closing) {
-      // The audio overlay is already a paused modal: do not stack the menu, and
-      // do not interrupt a recovery that is already running.
-      if (!audioStalled && !audioRecoveryBusy) openMenu();
+    if (document.visibilityState === 'hidden') {
+      pauseAndFlushForHide();
       return;
     }
-    if (document.visibilityState === 'visible') syncAudioOverlay();
+    if (document.visibilityState === 'visible') {
+      syncAudioOverlay();
+      refreshDeferredStateAvailability();
+    }
   };
+
+  /** Back from the bfcache (or visible again): run the lookup pagehide skipped. */
+  function refreshDeferredStateAvailability(): void {
+    if (!stateRefreshDeferred) return;
+    stateRefreshDeferred = false;
+    if (menuOpen) void refreshStateAvailability();
+  }
+  const onPageShow = (): void => {
+    refreshDeferredStateAvailability();
+  };
+  window.addEventListener('pageshow', onPageShow);
   document.addEventListener('visibilitychange', onVisibilityChange, {
     passive: true,
   });
+  // Browsers fire visibilitychange before pagehide on unload, but not every
+  // engine does it for every navigation, and a bfcache entry only sees
+  // pagehide. Both paths are idempotent.
+  window.addEventListener('pagehide', pauseAndFlushForHide);
 
   const onWindowBlur = (): void => {
     input.releaseAll();
@@ -1634,19 +1735,35 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         `${state.system.toUpperCase()} · region US. Audio starts on the first input.`,
       );
 
+      // The previous main-thread game may still be writing its savedata.
+      await previousMainEngineExit;
+      if (disposed) {
+        releasePreUnlockedAudio();
+        return;
+      }
+
+      let signalExit!: () => void;
+      const exited = new Promise<void>((resolve) => {
+        signalExit = resolve;
+      });
       const instance = await sdk.load({
         canvasEl: canvas,
         assets: { rom, bios, bios2 },
         options,
         renderer,
         audioContext: preUnlockedAudio,
-        onEvent: handleEngineEvent,
+        onEvent: (event) => {
+          // Before handleEngineEvent, which ignores everything once disposed.
+          if (event.type === 'exit') signalExit();
+          handleEngineEvent(event);
+        },
       });
       if (disposed) {
-        instance.destroy();
+        destroyMainEngine(instance, exited);
         return;
       }
 
+      mainEngineExited = exited;
       input.attach(instance);
       engine = instance;
       state.engine = instance;
@@ -1666,11 +1783,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       setOverlay('error', 'Could not start the emulator', message);
       audioEngine = null;
       if (engine) {
-        try {
-          engine.destroy();
-        } catch (destroyError) {
-          console.warn('[neoweb] engine destroy failed', destroyError);
-        }
+        destroyEngine(engine);
         engine = null;
         state.engine = null;
       }
@@ -1695,6 +1808,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     osd?.destroy();
     osd = null;
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('pagehide', pauseAndFlushForHide);
+    window.removeEventListener('pageshow', onPageShow);
     window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('gamepadconnected', onGamepadConnected);
     window.removeEventListener('gamepaddisconnected', onGamepadDisconnected);
@@ -1707,11 +1822,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (store) void store.then((opened) => opened.close()).catch(() => {});
     audioEngine = null;
     if (engine) {
-      try {
-        engine.destroy();
-      } catch (error) {
-        console.warn('[neoweb] engine destroy failed', error);
-      }
+      destroyEngine(engine);
       engine = null;
     }
     state.engine = null;

@@ -82,7 +82,8 @@ export interface GeolithAssets {
 
 /**
  * Events emitted through `onEvent`. The SDK emits `ready`, `frame` (with
- * `fps`, once per second), `progress` during disc staging and `exit`; future
+ * `fps`, once per second), `progress` during disc staging, `savedata-error`
+ * and `exit` (after the final savedata write settled); future
  * engine-spec events are kept forward-compatible by treating `type` as a
  * string and logging unknown ones.
  */
@@ -95,6 +96,8 @@ export interface GeolithEngineEvent {
   total?: number;
   /** Compression of the current archive ('store' | 'deflate' | 'mixed'). */
   mode?: string;
+  /** `savedata-error`: why NVRAM/SRAM/memory card data was not read or written. */
+  message?: string;
 }
 
 export interface GeolithVfsDisc {
@@ -138,6 +141,11 @@ export interface GeolithEngine {
   saveState(): Promise<Uint8Array>;
   loadState(data: Uint8Array): Promise<void>;
   screenshot(): Promise<Blob>;
+  /**
+   * Write changed battery-backed savedata now (tab hidden or unloading).
+   * Starts the write; a page that is going away cannot wait for it.
+   */
+  flushSavedata(): void | Promise<void>;
   destroy(): void;
 }
 

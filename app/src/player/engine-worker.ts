@@ -83,6 +83,7 @@ type WorkerInMessage =
   | { type: 'stats-request'; id: number }
   | { type: 'state-save'; id: number }
   | { type: 'state-load'; id: number; data: Uint8Array }
+  | { type: 'flush-savedata' }
   | { type: 'destroy' };
 
 let ringControl: Int32Array | null = null;
@@ -488,12 +489,27 @@ scope.addEventListener('message', (event) => {
     case 'state-load':
       void handleStateLoad(message.id, message.data);
       break;
-    case 'destroy':
-      destroyed = true;
-      engine?.destroy();
-      engine = null;
-      post({ type: 'exited' });
+    case 'flush-savedata':
+      void engine?.flushSavedata();
       break;
+    case 'destroy': {
+      destroyed = true;
+      const instance = engine;
+      engine = null;
+      if (!instance) {
+        // Still booting (initialize() destroys the instance when it lands,
+        // with nothing changed to write) or never booted.
+        post({ type: 'exited' });
+        break;
+      }
+      // `exited` tells the host it may terminate this worker, so it must wait
+      // for the final savedata write; flushSavedata() captures the bytes now,
+      // before destroy() tears the core down.
+      const flushed = instance.flushSavedata();
+      instance.destroy();
+      void flushed.then(() => post({ type: 'exited' }));
+      break;
+    }
     default:
       break;
   }

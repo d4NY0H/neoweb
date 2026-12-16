@@ -77,6 +77,20 @@ type OutMessage =
 const STATE_REQUEST_TIMEOUT_MS = 15000;
 
 /**
+ * Upper bound for the final savedata write after destroy(). The worker
+ * answers `exited` once its OPFS writes settled (milliseconds normally); the
+ * cap only stops a wedged worker from living on forever.
+ */
+const EXIT_FLUSH_TIMEOUT_MS = 10000;
+
+/**
+ * Settles when the previous game's worker has finished its last savedata
+ * write (or was terminated). The next game waits for it before booting, so it
+ * cannot restore the save files while the old session is still writing them.
+ */
+let previousWorkerExit: Promise<void> = Promise.resolve();
+
+/**
  * How long one recovery rung may go without ring progress before the next rung
  * is tried: three watchdog samples, so a healthy node (which consumes every
  * render quantum, ~2.7 ms) passes easily and a dead one fails fast. Combined
@@ -175,6 +189,11 @@ export class WorkerEngine implements GeolithEngine {
   private readonly loaded: Promise<void>;
   private resolveLoaded!: () => void;
   private rejectLoaded!: (error: Error) => void;
+  /**
+   * The worker posted `loaded`. Until then it holds no started core (start()
+   * before `loaded` is a no-op in the worker), so it has no savedata to write.
+   */
+  private loadedSeen = false;
   private running = false;
   private paused = false;
   private destroyed = false;
@@ -731,8 +750,48 @@ export class WorkerEngine implements GeolithEngine {
     this.worker.removeEventListener('error', this.onWorkerError);
     this.worker.removeEventListener('messageerror', this.onWorkerMessageError);
     void this.audio.context.close();
-    // Give the worker a moment to persist savedata before terminating it.
-    setTimeout(() => this.worker.terminate(), 1500);
+    previousWorkerExit = this.terminateAfterFlush();
+  }
+
+  /**
+   * Terminate the worker once it reports `exited`, which it sends only after
+   * its final savedata write settled; a crash or the timeout ends it too.
+   * A worker that never reported `loaded` (boot still running, or boot
+   * failed with `error`) never started a core, so there is nothing to write
+   * and it ends at once. A fatal error after `loaded` (start failure, crash)
+   * still waits: the core may hold unsaved changes.
+   */
+  private terminateAfterFlush(): Promise<void> {
+    const worker = this.worker;
+    if (!this.loadedSeen) {
+      worker.terminate();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (): void => {
+        if (timer !== null) clearTimeout(timer);
+        worker.removeEventListener('message', onExitMessage);
+        worker.removeEventListener('error', finish);
+        worker.terminate();
+        resolve();
+      };
+      const onExitMessage = (event: MessageEvent<OutMessage>): void => {
+        if (event.data?.type === 'exited') finish();
+      };
+      worker.addEventListener('message', onExitMessage);
+      worker.addEventListener('error', finish);
+      timer = setTimeout(finish, EXIT_FLUSH_TIMEOUT_MS);
+    });
+  }
+
+  /**
+   * Ask the worker to write changed savedata now (tab hidden or unloading).
+   * Fire and forget: nothing can wait for it while the page goes away.
+   */
+  flushSavedata(): void {
+    if (this.destroyed) return;
+    this.worker.postMessage({ type: 'flush-savedata' });
   }
 
   /**
@@ -777,6 +836,7 @@ export class WorkerEngine implements GeolithEngine {
         this.onEvent(message.event);
         return;
       case 'loaded':
+        this.loadedSeen = true;
         this.resolveLoaded();
         return;
       case 'ready':
@@ -950,6 +1010,8 @@ export async function createWorkerEngine(
   config: WorkerEngineConfig,
 ): Promise<WorkerEngine> {
   const audio = await startRingAudio(config.audioContext);
+  // Bounded by EXIT_FLUSH_TIMEOUT_MS; normally already settled.
+  await previousWorkerExit;
   const worker = createEngineWorker();
   const engine = new WorkerEngine(worker, config.canvas, audio, config);
   try {

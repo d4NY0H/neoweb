@@ -162,6 +162,15 @@ export type GeolithEngineInstance = EngineInstance & {
       files: number;
     } | null;
   };
+  /**
+   * Write the battery-backed regions (NVRAM, cartridge SRAM, memory card, CD
+   * backup RAM) that changed since they were last written. The bytes are
+   * captured synchronously; the promise settles once every queued write has
+   * finished or failed. Never rejects: failures surface as a
+   * `savedata-error` event. `destroy()` emits `exit` only after its own final
+   * write settled, so a host that must keep the thread alive can wait for it.
+   */
+  flushSavedata(): Promise<void>;
 };
 
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
@@ -633,17 +642,96 @@ function resolveCanvas(config: EngineConfig): HTMLCanvasElement | OffscreenCanva
   throw new Error('geolith: config.canvasEl or config.attachTo is required');
 }
 
+function isNotFound(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'NotFoundError';
+}
+
+/**
+ * The OPFS directory for `namespace`. Returns null only when it does not
+ * exist yet (`create: false`); every other failure (no OPFS, private mode,
+ * security error) throws, so a caller can tell "no saves yet" from "saves
+ * could not be read".
+ */
 async function opfsDir(
   namespace: string,
   create: boolean,
 ): Promise<FileSystemDirectoryHandle | null> {
+  const storage = navigator.storage as StorageManager | undefined;
+  if (typeof storage?.getDirectory !== 'function') {
+    throw new Error('this browser has no private file storage (OPFS)');
+  }
   try {
-    const root = await navigator.storage.getDirectory();
+    const root = await storage.getDirectory();
     const engineDir = await root.getDirectoryHandle('geolith', { create });
     return await engineDir.getDirectoryHandle(namespace, { create });
-  } catch {
-    return null;
+  } catch (error) {
+    if (!create && isNotFound(error)) return null;
+    throw error;
   }
+}
+
+/** Old (Safari 15.2–16.3) sync access handles return promises from these. */
+type SyncAccessHandleLike = {
+  write(buffer: Uint8Array, options?: { at?: number }): number;
+  truncate(size: number): void | Promise<void>;
+  flush(): void | Promise<void>;
+  close(): void | Promise<void>;
+};
+
+/**
+ * Replace one OPFS file with `bytes`.
+ *
+ * `createWritable()` writes to a swap file that replaces the original only on
+ * `close()`, so an interrupted write keeps the old save. Safari before 26 has
+ * no `createWritable()` but offers `createSyncAccessHandle()` in dedicated
+ * workers since 15.2 (MDN browser-compat-data); that path writes in place,
+ * which is why it writes the full region first and truncates afterwards (the
+ * regions have a fixed size, so the truncate is a no-op for a valid file).
+ * On a main thread without `createWritable()` there is no way to write OPFS,
+ * and the error says so instead of failing silently.
+ */
+async function writeOpfsFile(
+  dir: FileSystemDirectoryHandle,
+  name: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const handle = await dir.getFileHandle(name, { create: true });
+  const writableHandle = handle as FileSystemFileHandle & {
+    createWritable?: () => Promise<FileSystemWritableFileStream>;
+    createSyncAccessHandle?: () => Promise<SyncAccessHandleLike>;
+  };
+  if (typeof writableHandle.createWritable === 'function') {
+    const writable = await writableHandle.createWritable();
+    try {
+      await writable.write(bytes as Uint8Array<ArrayBuffer>);
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
+    return;
+  }
+  if (typeof writableHandle.createSyncAccessHandle === 'function') {
+    const access = await writableHandle.createSyncAccessHandle();
+    try {
+      const written = access.write(bytes, { at: 0 });
+      if (written !== bytes.length) {
+        throw new Error(`short write (${written} of ${bytes.length} bytes)`);
+      }
+      await access.truncate(bytes.length);
+      await access.flush();
+    } finally {
+      await access.close();
+    }
+    return;
+  }
+  throw new Error('this browser cannot write files here (no createWritable)');
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** Copy bytes into the WASM heap; returns the pointer (caller frees). */
@@ -1190,42 +1278,172 @@ export async function load(
   const persistEnabled = config.persist !== null && typeof navigator !== 'undefined';
   const namespace = config.storageNamespace ?? 'default';
 
-  const restoreSavedata = async (): Promise<void> => {
-    if (!persistEnabled) return;
-    const dir = await opfsDir(namespace, false);
-    if (!dir) return;
-    for (const { type, file } of SAVEDATA_FILES) {
-      try {
-        const handle = await dir.getFileHandle(file);
-        const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
-        const ptr = heapAlloc(mod, bytes);
-        mod._geowasm_savedata_restore(type, ptr, bytes.length);
-        mod._free(ptr);
-      } catch {
-        // absent file or unsupported region: nothing to restore
-      }
+  // The regions this system really uses, as upstream geo_savedata_load/save
+  // decide: NVRAM on MVS/Universe BIOS only, cartridge SRAM and memory card on
+  // cartridge systems, backup RAM on CD systems. The rest is left alone on
+  // disk, so an AES or CD session cannot rewrite an arcade NVRAM file.
+  const systemId = GEOLITH_SYSTEM_IDS[opts.system];
+  const savedataApplies = (type: number): boolean => {
+    switch (type) {
+      case MEMTYPE_NVRAM:
+        return systemId === 1 || systemId === 2;
+      case MEMTYPE_CARTRAM:
+        return !isCd && mod._geowasm_cartram_present() !== 0;
+      case MEMTYPE_MEMCARD:
+        return !isCd;
+      case MEMTYPE_CDBRAM:
+        return isCd;
+      default:
+        return false;
     }
   };
 
-  const persistSavedata = async (): Promise<void> => {
+  const readSavedataRegion = (type: number): Uint8Array | null => {
+    const ptr = mod._geowasm_savedata_ptr(type);
+    const size = mod._geowasm_savedata_size();
+    if (!ptr || !size) return null;
+    return mod.HEAPU8.slice(ptr, ptr + size);
+  };
+
+  /**
+   * Per region: `blocked` when a file exists that could not be restored (a
+   * write would replace it with whatever the core holds, usually zeros);
+   * `queued` is what the disk will hold once the queued writes finish, the
+   * baseline for "changed"; `written` is what is confirmed on disk.
+   */
+  type SavedataSlot = {
+    type: number;
+    file: string;
+    blocked: boolean;
+    queued: Uint8Array | null;
+    written: Uint8Array | null;
+  };
+  const savedataSlots: SavedataSlot[] = [];
+  // Set when the save directory itself could not be read: nothing is written
+  // in this session, so no unread save can be replaced.
+  let savedataStorageBlocked = false;
+  let persistChain: Promise<void> = Promise.resolve();
+  let savedataFailing = false;
+  let savedataClosed = false;
+
+  /**
+   * One event per transition into failure (and again after a later success),
+   * not one per 15 s timer tick.
+   */
+  const reportSavedataError = (message: string): void => {
+    console.warn(`geolith: ${message}`);
+    if (savedataFailing) return;
+    savedataFailing = true;
+    emit({ type: 'savedata-error', message } as unknown as EngineEvent);
+  };
+
+  const errorMessage = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  const restoreSavedata = async (): Promise<void> => {
     if (!persistEnabled) return;
-    const dir = await opfsDir(namespace, true);
-    if (!dir) return;
+    let dir: FileSystemDirectoryHandle | null;
+    try {
+      dir = await opfsDir(namespace, false);
+    } catch (error) {
+      savedataStorageBlocked = true;
+      reportSavedataError(
+        `saves are unavailable in this session: ${errorMessage(error)}`,
+      );
+      return;
+    }
     for (const { type, file } of SAVEDATA_FILES) {
-      if (type === MEMTYPE_CARTRAM && !mod._geowasm_cartram_present()) continue;
-      const ptr = mod._geowasm_savedata_ptr(type);
-      const size = mod._geowasm_savedata_size();
-      if (!ptr || !size) continue;
-      const bytes = mod.HEAPU8.slice(ptr, ptr + size);
+      if (!savedataApplies(type)) continue;
+      const slot: SavedataSlot = { type, file, blocked: false, queued: null, written: null };
+      savedataSlots.push(slot);
+      if (!dir) continue;
+      let bytes: Uint8Array;
       try {
-        const handle = await dir.getFileHandle(file, { create: true });
-        const writable = await handle.createWritable();
-        await writable.write(bytes);
-        await writable.close();
-      } catch {
-        // persistence is best-effort
+        const handle = await dir.getFileHandle(file);
+        bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+      } catch (error) {
+        if (isNotFound(error)) continue; // no save yet
+        slot.blocked = true;
+        reportSavedataError(
+          `${file} could not be read and is left untouched: ${errorMessage(error)}`,
+        );
+        continue;
+      }
+      // An empty file holds nothing worth keeping (a write that never got
+      // its data); treat it like a missing one.
+      if (bytes.length === 0) continue;
+      const ptr = heapAlloc(mod, bytes);
+      const ok = mod._geowasm_savedata_restore(type, ptr, bytes.length);
+      mod._free(ptr);
+      if (!ok) {
+        slot.blocked = true;
+        reportSavedataError(
+          `${file} has an unexpected size (${bytes.length} bytes) and is left untouched`,
+        );
       }
     }
+    // The baseline is what the core now holds: the restored file, or the
+    // power-on content for a region without a file. Only a change from it
+    // is written, so an unchanged region never rewrites a newer file that
+    // another tab or game wrote to the shared namespace meanwhile.
+    for (const slot of savedataSlots) {
+      if (slot.blocked) continue;
+      slot.queued = readSavedataRegion(slot.type);
+      slot.written = slot.queued;
+    }
+  };
+
+  const writeSavedata = async (
+    pending: Array<{ slot: SavedataSlot; bytes: Uint8Array }>,
+  ): Promise<void> => {
+    let dir: FileSystemDirectoryHandle | null;
+    try {
+      dir = await opfsDir(namespace, true);
+      if (!dir) throw new Error('save directory missing');
+    } catch (error) {
+      for (const { slot } of pending) slot.queued = slot.written;
+      reportSavedataError(`saves could not be written: ${errorMessage(error)}`);
+      return;
+    }
+    let failed = false;
+    for (const { slot, bytes } of pending) {
+      try {
+        await writeOpfsFile(dir, slot.file, bytes);
+        slot.written = bytes;
+      } catch (error) {
+        failed = true;
+        // Retry on the next flush: make the region count as changed again,
+        // unless a newer snapshot is already queued behind this one.
+        if (slot.queued === bytes) slot.queued = slot.written;
+        reportSavedataError(
+          `${slot.file} could not be written: ${errorMessage(error)}`,
+        );
+      }
+    }
+    if (!failed) savedataFailing = false;
+  };
+
+  /**
+   * Snapshot the changed regions now and queue one write for them behind any
+   * write still in flight (a sync access handle is exclusive, and two
+   * interleaved writes must not land out of order). Returns the queue tail.
+   */
+  const persistSavedata = (): Promise<void> => {
+    if (!persistEnabled || savedataStorageBlocked || savedataClosed) {
+      return persistChain;
+    }
+    const pending: Array<{ slot: SavedataSlot; bytes: Uint8Array }> = [];
+    for (const slot of savedataSlots) {
+      if (slot.blocked) continue;
+      const bytes = readSavedataRegion(slot.type);
+      if (!bytes) continue;
+      if (slot.queued && sameBytes(bytes, slot.queued)) continue;
+      slot.queued = bytes;
+      pending.push({ slot, bytes });
+    }
+    if (pending.length === 0) return persistChain;
+    persistChain = persistChain.then(() => writeSavedata(pending));
+    return persistChain;
   };
 
   await restoreSavedata();
@@ -1916,7 +2134,10 @@ export async function load(
       rafId = 0;
       if (persistTimer) clearInterval(persistTimer);
       persistTimer = null;
-      void persistSavedata();
+      // Capture the final savedata before anything is torn down, then stop
+      // taking snapshots; `exit` waits for the queued writes below.
+      const savedataFlushed = persistSavedata();
+      savedataClosed = true;
       globalThis.removeEventListener('keydown', onKeyDown);
       globalThis.removeEventListener('keyup', onKeyUp);
       globalThis.removeEventListener('pointerdown', resumeAudio);
@@ -1938,7 +2159,12 @@ export async function load(
       // Drop the staged disc image from MEMFS (~760 MB for a full CD) and let
       // the wasm module itself become collectable.
       clearStagedDisc(mod);
-      emit({ type: 'exit' });
+      // `exit` means the savedata is on disk (or its failure was reported):
+      // a worker host terminates its thread on it.
+      void savedataFlushed.then(() => emit({ type: 'exit' }));
+    },
+    flushSavedata(): Promise<void> {
+      return persistSavedata();
     },
   };
 
