@@ -107,6 +107,9 @@ export interface GeolithVfsDisc {
 
 export interface GeolithEngineConfig {
   canvasEl: HTMLCanvasElement;
+  /** Emscripten loader and module; the SDK defaults to unversioned URLs. */
+  jsUrl?: string;
+  wasmUrl?: string;
   assets: GeolithAssets;
   options?: GeolithOptions;
   /** Loose disc files for the worker VFS path. */

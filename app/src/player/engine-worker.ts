@@ -320,7 +320,15 @@ async function initialize(message: Extract<WorkerInMessage, { type: 'init' }>): 
       wasmUrl: message.wasmUrl,
       ...(mainPresentation ? { presentFrame: publishFrame } : {}),
       ...(message.renderer ? { renderer: message.renderer } : {}),
-      onEvent: (event) => post({ type: 'engine-event', event }),
+      onEvent: (event) => {
+        // A core failure carries an Error, which not every browser can clone;
+        // send its text as a fatal `error` the host already handles.
+        if (event.type === 'error') {
+          post({ type: 'error', message: errorText((event as { error?: unknown }).error) });
+          return;
+        }
+        post({ type: 'engine-event', event });
+      },
     });
     if (destroyed) {
       instance.destroy();

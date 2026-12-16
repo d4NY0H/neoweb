@@ -12,6 +12,7 @@ import { after, afterEach, before, beforeEach, test } from 'node:test';
 import {
   BIOS_DETAILS_POINTER,
   BIOS_INSPECT_UNAVAILABLE_TEXT,
+  CARTRIDGE_SYSTEM_NOTE,
   DISC_SYSTEM_NOTE,
   NO_FILE_SELECTED_TEXT,
   REQUIRED_BIOS_TEXT,
@@ -452,6 +453,65 @@ test('a disc image on a manually chosen cartridge system marks the system field'
   assert.equal(new URL(page.url()).hash, '');
 });
 
+test('a cartridge on a manually chosen CD system marks the system field', async () => {
+  await page.selectOption('#system-select', 'cdz');
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await chooseBios([payload('neocdz.zip', makeNeocdzZip())]);
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+  assert.equal(
+    await page.locator('#disc-note').textContent(),
+    CARTRIDGE_SYSTEM_NOTE,
+  );
+
+  await startWindowed();
+  assert.equal(
+    await page.locator('#system-select').getAttribute('aria-invalid'),
+    'true',
+  );
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a manual system choice survives closing a game', async () => {
+  await page.selectOption('#system-select', 'mvs');
+  await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
+  await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+  await startWindowed();
+  await waitForPlayerRunning(page);
+  await page.goBack();
+  await page.locator('[data-action="start-windowed"]').waitFor();
+
+  // A disc image would switch an automatic selection to a CD system.
+  await chooseRom(cueFiles());
+  await waitForStatus(page, 'rom', { tone: 'ok', text: '(CD disc image)' });
+  await page.waitForFunction(
+    (note) => document.querySelector('#disc-note')?.textContent === note,
+    DISC_SYSTEM_NOTE,
+  );
+  await startWindowed();
+  assert.equal(await page.locator('#system-select').inputValue(), 'mvs');
+  assert.equal(new URL(page.url()).hash, '');
+});
+
+test('a file dragged beside the rows is not opened by the browser', async () => {
+  const prevented = await page.evaluate(() =>
+    ['dragover', 'drop'].map((type) => {
+      const data = new DataTransfer();
+      data.items.add(new File(['x'], 'game.neo'));
+      const event = new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: data,
+      });
+      document.querySelector('.hero').dispatchEvent(event);
+      return event.defaultPrevented;
+    }),
+  );
+  assert.deepEqual(prevented, [true, true]);
+});
+
 test('a complete synthetic cartridge set passes the landing validation', async () => {
   await chooseRom([payload('synthetic.neo', makeNeoCartridge())]);
   await chooseBios([payload('neogeo.zip', makeCartridgeBiosZip())]);
@@ -615,7 +675,7 @@ test('an unavailable BIOS inspector turns the BIOS row red instead of green', as
     '}',
     '',
   ].join('\n');
-  await page.route('**/engine/geolith.disc.js', (route) =>
+  await page.route((url) => url.pathname.endsWith('/engine/geolith.disc.js'), (route) =>
     route.fulfill({
       status: 200,
       contentType: 'text/javascript',

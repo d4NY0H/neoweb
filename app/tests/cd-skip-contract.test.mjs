@@ -262,8 +262,8 @@ test('fast-forward renders every frame, ends on first sound or idle-30 and leave
   // clears active/decoded, emits an error and logs without leaving a stuck
   // active fast-forward.
   const resetBody = sliceBetween('const resetCdSkip = ', 'const finishCdSkip = ');
-  const finishBody = sliceBetween('const finishCdSkip = ', 'const abortCdSkipOnError = ');
-  const abortBody = sliceBetween('const abortCdSkipOnError = ', 'const runCdSkipPump = ');
+  const finishBody = sliceBetween('const finishCdSkip = ', 'const failCore = ');
+  const abortBody = sliceBetween('const failCore = ', 'const assertCoreUsable = ');
   assert.match(resetBody, /mod\._geowasm_skip_render\(0\);/);
   assert.match(resetBody, /const wasActive = cdSkip\.active;/);
   assert.match(resetBody, /cdSkip\.active = false;/);
@@ -272,10 +272,16 @@ test('fast-forward renders every frame, ends on first sound or idle-30 and leave
   assert.match(finishBody, /cdSkip\.active = false;/);
   assert.match(abortBody, /mod\._geowasm_skip_render\(0\);/);
   assert.match(abortBody, /mod\._geowasm_cd_clear_sector_decoded\(\);/);
-  assert.match(abortBody, /cdSkip\.active = false;/);
-  assert.match(abortBody, /cdSkip\.aborted = true;/);
-  assert.match(abortBody, /emit\(\{ type: 'error', error: failure \}\);/);
-  assert.match(abortBody, /console\.error\('geolith: CD fast-forward pump failed', failure\);/);
+  assert.match(abortBody, /cdSkip\.aborted = cdSkip\.active;\s*cdSkip\.active = false;/);
+  // A failed core call (pump or frame loop) stops everything once and
+  // reports it with one error event.
+  assert.match(abortBody, /if \(coreFault\) return;/);
+  assert.match(abortBody, /hostCancelRaf\(rafId\);/);
+  assert.match(abortBody, /clearTimeout\(skipPumpTimer\);/);
+  assert.match(abortBody, /clearInterval\(persistTimer\);/);
+  assert.match(abortBody, /emit\(\{ type: 'error', error: coreFault \}\);/);
+  assert.match(sdk, /failCore\(error, 'CD fast-forward pump'\);/);
+  assert.match(sdk, /failCore\(error, 'frame loop'\);/);
   assert.doesNotMatch(abortBody, /cooldown/i);
 });
 

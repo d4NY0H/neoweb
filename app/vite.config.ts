@@ -1,4 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
+import { versionEngineImports } from './src/engine-urls.ts';
+import { APP_VERSION } from './src/version.ts';
 
 /**
  * The Geolith engine artifacts live in `public/engine/` (copied from
@@ -56,8 +58,48 @@ const isolationHeadersPlugin = (): Plugin => {
   };
 };
 
+/**
+ * The player loads `engine/*` with `?v=<release>` (src/engine-urls.ts), but
+ * the shipped SDK imports its helpers by plain relative names, which the
+ * browser would still take from the 10-minute cache. Version those imports
+ * in the built copy; `public/engine/` itself stays untouched.
+ */
+const versionedEngineImportsPlugin = (): Plugin => {
+  let engineDir = '';
+  return {
+    name: 'neoweb-versioned-engine-imports',
+    apply: 'build',
+    async configResolved(config) {
+      const path = await nodeModule<{ resolve(...parts: string[]): string }>('node:path');
+      engineDir = path.resolve(config.root, config.build.outDir, 'engine');
+    },
+    async closeBundle() {
+      const fs = await nodeModule<{
+        readdir(dir: string): Promise<string[]>;
+        readFile(file: string, encoding: 'utf8'): Promise<string>;
+        writeFile(file: string, data: string): Promise<void>;
+      }>('node:fs/promises');
+      for (const name of await fs.readdir(engineDir)) {
+        if (!/^geolith\.[a-z]+\.js$/.test(name)) continue;
+        const file = `${engineDir}/${name}`;
+        const source = await fs.readFile(file, 'utf8');
+        const versioned = versionEngineImports(source, APP_VERSION);
+        if (versioned !== source) await fs.writeFile(file, versioned);
+      }
+    },
+  };
+};
+
+/**
+ * Node built-ins for the config, typed by hand: the app has no `@types/node`,
+ * and a non-literal specifier keeps tsc from resolving them.
+ */
+async function nodeModule<T>(specifier: string): Promise<T> {
+  return (await import(/* @vite-ignore */ specifier)) as T;
+}
+
 export default defineConfig({
-  plugins: [isolationHeadersPlugin()],
+  plugins: [isolationHeadersPlugin(), versionedEngineImportsPlugin()],
   // Relative base so the built shell also works when deployed in a subdirectory
   // (e.g. GitHub Pages project pages).
   base: './',

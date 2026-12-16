@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.12**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.13**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -100,7 +100,10 @@ menu also resets the game (NVRAM, cartridge SRAM, memory card and CD saves are
 kept). The menu's **Save state** / **Load state** entries keep one quick state
 per game (five games at most, oldest evicted); both close the menu on the tap,
 like **Reset game** — Save resumes the game at once, Load once the state has
-been applied (or the attempt has failed).
+been applied (or the attempt has failed). Loading a state keeps your current
+NVRAM, cartridge SRAM, memory card and CD saves. A game's own copy of that data
+in work RAM is part of the state and may still win, for example over newer MVS
+high scores.
 
 ## Install
 
@@ -157,9 +160,12 @@ npm run engine:build
 npm run engine:sync-artifacts
 ```
 
-If you host the build yourself, send `Cross-Origin-Opener-Policy: same-origin`
-and `Cross-Origin-Embedder-Policy: require-corp`, or rely on the included
-service worker (HTTPS required).
+If you host the build yourself, send `Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp` and
+`Cross-Origin-Resource-Policy: same-origin` on every response, including
+`304 Not Modified`, or rely on the included service worker `coi-sw.js` (HTTPS
+required). The engine worker script may come from the browser cache, so a
+response without these headers can stay in use.
 
 ## Layout
 

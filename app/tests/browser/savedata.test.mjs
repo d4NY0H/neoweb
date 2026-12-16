@@ -76,17 +76,50 @@ function makeNvramWriterBiosZip() {
   ]);
 }
 
+/**
+ * MVS BIOS that increments the first NVRAM word once per reset and then only
+ * kicks the watchdog (a starved watchdog would reset it every 8 frames):
+ *   addq.w #1,($D00000).l   52 79 00 D0 00 00
+ *   move.b d0,($300001).l   13 C0 00 30 00 01
+ *   bra.s  *-6              60 F8
+ * So the word counts boots plus Reset game presses.
+ */
+function makeNvramBootCounterBiosZip() {
+  const bios = Buffer.alloc(0x20000);
+  bios.writeUInt32BE(0x0010f300, 0);
+  bios.writeUInt32BE(0x00c00400, 4);
+  Buffer.from([
+    0x52, 0x79, 0x00, 0xd0, 0x00, 0x00, 0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x60, 0xf8,
+  ]).copy(bios, 0x400);
+  bios.swap16();
+  return makeZip([
+    ['sp-u2.sp1', bios],
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+    ['sfix.sfix', Buffer.alloc(0x20000)],
+    ['sm1.sm1', Buffer.alloc(0x20000)],
+  ]);
+}
+
+/** The boot counter's value, whatever byte order the core stores it in. */
+function counterValue(firstWord) {
+  return firstWord > 0xff ? firstWord >> 8 : firstWord;
+}
+
 async function openLanding(query = '') {
   await page.goto(`${baseUrl}/${query}`);
 }
 
 async function boot({ writer }) {
+  const bios =
+    writer === 'boot-counter'
+      ? makeNvramBootCounterBiosZip()
+      : writer
+        ? makeNvramWriterBiosZip()
+        : makeCartridgeBiosZip();
   await page.setInputFiles('[data-input="rom"]', [
     payload('synthetic.neo', makeNeoCartridge()),
   ]);
-  await page.setInputFiles('[data-input="bios"]', [
-    payload('neogeo.zip', writer ? makeNvramWriterBiosZip() : makeCartridgeBiosZip()),
-  ]);
+  await page.setInputFiles('[data-input="bios"]', [payload('neogeo.zip', bios)]);
   await waitForStatus(page, 'rom', { tone: 'ok' });
   await waitForStatus(page, 'bios', { tone: 'ok' });
   await page.locator('[data-action="start-windowed"]').click();
@@ -251,6 +284,54 @@ for (const engine of ['worker', 'main']) {
     assert.notEqual(nvram.firstWord, 0);
     // The game is paused for a possible bfcache restore.
     await page.locator('[data-menu]').waitFor({ state: 'visible' });
+  });
+
+  test(`loading a quick save keeps the current battery RAM (${engine})`, async () => {
+    await openLanding(query);
+    await boot({ writer: 'boot-counter' });
+    const menuAction = (action) => page.locator(`[data-menu-action="${action}"]`);
+    const waitForCounter = async (value) => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const nvram = (await listFiles())['nvram.bin'];
+        if (nvram && counterValue(nvram.firstWord) === value) return;
+        if (Date.now() > deadline) {
+          assert.fail(`nvram.bin never held ${value}: ${JSON.stringify(nvram)}`);
+        }
+        await page.waitForTimeout(100);
+      }
+    };
+
+    // Boot counted 1; the quick save holds NVRAM = 1. The menu's pause
+    // writes nvram.bin.
+    await openMenu();
+    await waitForCounter(1);
+    await page.waitForFunction(
+      () => document.querySelector('[data-menu-action="state-save"]')?.disabled === false,
+    );
+    await menuAction('state-save').click();
+    await waitForToast('State saved');
+
+    // Reset game counts 2, the newer in-game save.
+    await openMenu();
+    await menuAction('reset').click();
+    await page.locator('[data-menu]').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(300);
+    await openMenu();
+    await waitForCounter(2);
+
+    // Load the older state. The old code restored NVRAM = 1 from it, and the
+    // next pause wrote that back over the newer nvram.bin.
+    await page.waitForFunction(
+      () => document.querySelector('[data-menu-action="state-load"]')?.disabled === false,
+    );
+    await menuAction('state-load').click();
+    await waitForToast('State loaded');
+    await page.waitForTimeout(300);
+    await openMenu();
+    await page.waitForTimeout(1500);
+    const nvram = (await listFiles())['nvram.bin'];
+    assert.equal(counterValue(nvram.firstWord), 2, JSON.stringify(nvram));
   });
 }
 

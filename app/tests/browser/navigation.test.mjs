@@ -140,3 +140,19 @@ test('opening #/play directly shows the library, not a "No ROM selected" error',
   assert.equal(state.hash, '#/');
   watcher.assertClean('a direct #/play load logged a problem');
 });
+
+test('Esc in webkit fullscreen leaves the menu closed', async () => {
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge(page);
+  await bootSyntheticCartridge(page);
+  // Older iPad Safari: only the prefixed property names the fullscreen element.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'webkitFullscreenElement', {
+      configurable: true,
+      get: () => document.getElementById('app'),
+    });
+  });
+  await page.keyboard.press('Escape');
+  await settle();
+  assert.equal(await page.locator('[data-menu]').isVisible(), false);
+});

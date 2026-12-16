@@ -726,6 +726,68 @@ test('a blocked IndexedDB is reported without crashing the player', async () => 
   assert.equal(await status(), 'RUNNING');
 });
 
+test('a dead IndexedDB connection is reopened instead of staying cached', async () => {
+  // Record every connection the app opens, so the test can kill exactly the
+  // cached one later.
+  await page.addInitScript(() => {
+    window.__stateDbs = [];
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...args) {
+      const request = open.apply(this, args);
+      request.addEventListener('success', () => window.__stateDbs.push(request.result));
+      return request;
+    };
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge();
+  await bootToPlayer();
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  await waitForToastHidden();
+
+  // iOS can drop the connection in the background without a close event;
+  // every later transaction() on it throws InvalidStateError. The old player
+  // kept that store cached and failed every save from then on.
+  await page.evaluate(() => {
+    const dead = new Set(window.__stateDbs);
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (dead.has(this)) {
+        throw new DOMException('The database connection is closing.', 'InvalidStateError');
+      }
+      return transaction.apply(this, args);
+    };
+  });
+  const before = (await readMetas())[0].savedAt;
+
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const after = (await readMetas())[0].savedAt;
+  assert.ok(after > before, 'the second save reached the database');
+
+  // The fresh connection stays in use: the menu reads metadata and loads.
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.equal(await status(), 'RUNNING');
+  await waitForToastHidden();
+
+  // A late `close` event from the replaced connection must not drop the new one.
+  const opened = await page.evaluate(() => {
+    window.__stateDbs[0].dispatchEvent(new Event('close'));
+    return window.__stateDbs.length;
+  });
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.equal(await page.evaluate(() => window.__stateDbs.length), opened);
+});
+
 for (const [label, search] of [['worker engine', ''], ['?engine=main', '?engine=main']]) {
   test(`a persist() prompt that never answers does not hang Save or Load (${label})`, async () => {
     // Firefox answers navigator.storage.persist() with a permission prompt that

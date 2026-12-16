@@ -397,7 +397,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   }
 
   function updateSystemUi(): void {
-    const text = discNoteText(isDiscKind(slotKinds.rom), isCdSystem(state.system));
+    const text = discNoteText(
+      isDiscKind(slotKinds.rom),
+      isCdSystem(state.system),
+      slotKinds.rom === 'neo-cartridge',
+    );
     if (discNote.textContent !== text) discNote.textContent = text;
     biosHint.textContent = `BIOS expected: ${SYSTEM_BIOS_HINTS[state.system]}.`;
     updateCoreOptionsUi();
@@ -501,6 +505,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       needsSecondBios: needsSecondBios(),
       bios2Present: !!state.files.bios2,
       discOnNonCd: isDiscKind(slotKinds.rom) && !isCdSystem(state.system),
+      cartridgeOnCd:
+        slotKinds.rom === 'neo-cartridge' && isCdSystem(state.system),
     });
   }
 
@@ -876,9 +882,6 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     }
   }
 
-  /** True until the user picks a system manually. */
-  let systemAuto = true;
-
   /**
    * Follow the selected files: a disc image selects a CD system, a .neo
    * image a cartridge, and the BIOS decides aes vs mvs/uni and cdz vs the front
@@ -886,7 +889,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
    * A manual choice in the dropdown disables this for the session.
    */
   async function autoDetectSystem(): Promise<void> {
-    if (!systemAuto) return;
+    if (state.systemManual) return;
     const token = ++detectToken;
     const detected = await detectSystemForFiles(
       { ...state.files },
@@ -1281,6 +1284,21 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     });
   }
 
+  // A file that misses the rows must not be opened by the browser: that leaves
+  // the page and loses the selection. The rows handle their own events first.
+  const carriesFiles = (event: DragEvent): boolean =>
+    event.dataTransfer?.types.includes('Files') ?? false;
+  const refuseDragOver = (event: DragEvent): void => {
+    if (event.defaultPrevented || !carriesFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+  };
+  const refuseDrop = (event: DragEvent): void => {
+    if (carriesFiles(event)) event.preventDefault();
+  };
+  window.addEventListener('dragover', refuseDragOver);
+  window.addEventListener('drop', refuseDrop);
+
   for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
     coreSwitches[key].addEventListener('click', () => {
       state.coreOptions[key] = !state.coreOptions[key];
@@ -1291,7 +1309,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   systemSelect.addEventListener('change', () => {
     const value = systemSelect.value;
-    systemAuto = false; // an explicit choice wins over file-based detection
+    state.systemManual = true; // an explicit choice wins over file-based detection
     state.system = isGeolithSystem(value) ? value : 'uni';
     updateSystemUi();
     const current = [state.files.bios, state.files.bios2].filter(
@@ -1338,6 +1356,8 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   return () => {
     disposed = true;
+    window.removeEventListener('dragover', refuseDragOver);
+    window.removeEventListener('drop', refuseDrop);
     // No timer may fire against a torn-down view.
     for (const guard of liveDeadlines) guard.cancel();
     liveDeadlines.clear();

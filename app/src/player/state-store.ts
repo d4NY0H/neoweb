@@ -31,13 +31,42 @@ const SAVED_AT_INDEX = 'savedAt';
 
 export class StateStoreError extends Error {
   readonly code: StateStoreErrorCode;
+  /**
+   * The database connection itself is gone (closed under us, or WebKit's
+   * "Connection to Indexed Database server lost"). The store that threw is
+   * dead for good; a freshly opened one usually works again.
+   */
+  readonly connectionLost: boolean;
 
   constructor(code: StateStoreErrorCode, message: string, cause?: unknown) {
     super(message);
     this.name = 'StateStoreError';
     this.code = code;
+    this.connectionLost = isConnectionLost(cause);
     if (cause !== undefined) this.cause = cause;
   }
+}
+
+/**
+ * True for errors that mean the connection is unusable rather than one
+ * request failing: `InvalidStateError` from `transaction()` on a closed or
+ * closing connection, and WebKit's `UnknownError` after its IndexedDB server
+ * went away (iOS, often after the app was in the background). Neither fires
+ * the connection's `close` event reliably.
+ */
+export function isConnectionLost(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  const message = String((error as { message?: unknown } | null)?.message ?? '');
+  return (
+    name === 'InvalidStateError' ||
+    name === 'UnknownError' ||
+    /connection to indexed database server lost/i.test(message)
+  );
+}
+
+/** True when `error` came from a store whose connection died. */
+export function stateStoreConnectionLost(error: unknown): boolean {
+  return error instanceof StateStoreError && error.connectionLost;
 }
 
 /** Map any failure from this module (or an unexpected one) to a toast code. */
@@ -77,6 +106,16 @@ function runRequest<T>(request: IDBRequest<T>, code: 'read' | 'write'): Promise<
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(requestError(request.error, code));
   });
+}
+
+/** Run `work` and drop the store when its failure says the connection died. */
+async function guardConnection<T>(store: StateStore, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (stateStoreConnectionLost(error)) store.markLost();
+    throw error;
+  }
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -136,7 +175,27 @@ function requestPersistence(): void {
 }
 
 export class StateStore {
-  private constructor(private readonly db: IDBDatabase) {}
+  private lost = false;
+
+  private constructor(
+    private readonly db: IDBDatabase,
+    private readonly invalidate: () => void,
+  ) {}
+
+  /**
+   * The connection died without a `close` event: tell the owner once, so it
+   * drops this store and the next action opens a new connection.
+   */
+  markLost(): void {
+    if (this.lost) return;
+    this.lost = true;
+    try {
+      this.db.close();
+    } catch {
+      // already closed
+    }
+    this.invalidate();
+  }
 
   /**
    * Open (or create) the database. `onInvalidate` runs when another tab
@@ -159,7 +218,7 @@ export class StateStore {
     };
     db.onclose = invalidate;
     requestPersistence();
-    return new StateStore(db);
+    return new StateStore(db, invalidate);
   }
 
   /** One transaction; a closed/blocked database becomes a typed error. */
@@ -176,26 +235,30 @@ export class StateStore {
   }
 
   /** Metadata only: no state bytes, so this is cheap on every menu open. */
-  async getMeta(fingerprint: string): Promise<SaveStateMeta | null> {
-    const store = this.transaction([STATE_META_STORE_NAME], 'readonly').objectStore(
-      STATE_META_STORE_NAME,
-    );
-    const value: unknown = await runRequest(store.get(fingerprint), 'read');
-    if (!isSaveStateMeta(value)) {
-      // A record written by a future shape must not break the menu: treat it
-      // as absent and let the next save overwrite it.
-      return null;
-    }
-    return value;
+  getMeta(fingerprint: string): Promise<SaveStateMeta | null> {
+    return guardConnection(this, async () => {
+      const store = this.transaction([STATE_META_STORE_NAME], 'readonly').objectStore(
+        STATE_META_STORE_NAME,
+      );
+      const value: unknown = await runRequest(store.get(fingerprint), 'read');
+      if (!isSaveStateMeta(value)) {
+        // A record written by a future shape must not break the menu: treat it
+        // as absent and let the next save overwrite it.
+        return null;
+      }
+      return value;
+    });
   }
 
   /** The bytes, fetched only when the user actually loads. */
-  async getRecord(fingerprint: string): Promise<SaveStateRecord | null> {
-    const store = this.transaction([STATE_STORE_NAME], 'readonly').objectStore(
-      STATE_STORE_NAME,
-    );
-    const value: unknown = await runRequest(store.get(fingerprint), 'read');
-    return isSaveStateRecord(value) ? value : null;
+  getRecord(fingerprint: string): Promise<SaveStateRecord | null> {
+    return guardConnection(this, async () => {
+      const store = this.transaction([STATE_STORE_NAME], 'readonly').objectStore(
+        STATE_STORE_NAME,
+      );
+      const value: unknown = await runRequest(store.get(fingerprint), 'read');
+      return isSaveStateRecord(value) ? value : null;
+    });
   }
 
   /**
@@ -204,6 +267,10 @@ export class StateStore {
    * record the database did not keep; a failed eviction aborts the save too.
    */
   put(record: SaveStateRecord): Promise<void> {
+    return guardConnection(this, () => this.putRecord(record));
+  }
+
+  private putRecord(record: SaveStateRecord): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let transaction: IDBTransaction;
       try {
@@ -279,17 +346,19 @@ export class StateStore {
     });
   }
 
-  async remove(fingerprint: string): Promise<void> {
-    const transaction = this.transaction(
-      [STATE_STORE_NAME, STATE_META_STORE_NAME],
-      'readwrite',
-    );
-    transaction.objectStore(STATE_STORE_NAME).delete(fingerprint);
-    transaction.objectStore(STATE_META_STORE_NAME).delete(fingerprint);
-    await new Promise<void>((resolve, reject) => {
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(requestError(transaction.error, 'write'));
-      transaction.onabort = () => reject(requestError(transaction.error, 'write'));
+  remove(fingerprint: string): Promise<void> {
+    return guardConnection(this, async () => {
+      const transaction = this.transaction(
+        [STATE_STORE_NAME, STATE_META_STORE_NAME],
+        'readwrite',
+      );
+      transaction.objectStore(STATE_STORE_NAME).delete(fingerprint);
+      transaction.objectStore(STATE_META_STORE_NAME).delete(fingerprint);
+      await new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(requestError(transaction.error, 'write'));
+        transaction.onabort = () => reject(requestError(transaction.error, 'write'));
+      });
     });
   }
 

@@ -24,7 +24,8 @@ const listeners = new Set<FullscreenListener>();
 let pseudoFullscreenTarget: HTMLElement | null = null;
 let documentListenersBound = false;
 
-function nativeFullscreenElement(): Element | null {
+/** The element in native (standard or webkit) fullscreen, without the fallback. */
+export function nativeFullscreenElement(): Element | null {
   const doc = document as FullscreenCapableDocument;
   return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
 }

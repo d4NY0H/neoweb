@@ -10,6 +10,7 @@ import {
   SECOND_BIOS_MISSING_TEXT,
   biosStatus,
   discNote,
+  CARTRIDGE_SYSTEM_NOTE,
   firstBlocker,
   needsBiosDetails,
   romStatus,
@@ -45,6 +46,7 @@ const NO_BLOCKER = {
   needsSecondBios: false,
   bios2Present: true,
   discOnNonCd: false,
+  cartridgeOnCd: false,
 };
 
 function occurrences(text, needle) {
@@ -91,10 +93,13 @@ test('disc image on a manual cartridge system: system blocker, no ROM error', ()
   assert.notEqual(rom.tone, 'error');
   assert.match(rom.text, /\(CD disc image\)$/);
 
-  assert.equal(discNote(true, false), DISC_SYSTEM_NOTE);
-  assert.equal(discNote(true, true), '');
+  assert.equal(discNote(true, false, false), DISC_SYSTEM_NOTE);
+  assert.equal(discNote(true, true, false), '');
   assert.equal(firstBlocker({ ...NO_BLOCKER, discOnNonCd: true }), 'system');
   assert.equal(firstBlocker({ ...NO_BLOCKER, discOnNonCd: false }), null);
+  assert.equal(discNote(false, true, true), CARTRIDGE_SYSTEM_NOTE);
+  assert.equal(discNote(false, false, true), '');
+  assert.equal(firstBlocker({ ...NO_BLOCKER, cartridgeOnCd: true }), 'system');
 });
 
 test('blocker priority: ROM errors beat BIOS, second-BIOS errors hit the BIOS row', () => {

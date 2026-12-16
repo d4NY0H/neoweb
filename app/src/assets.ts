@@ -6,6 +6,12 @@
 
 import { isCdSystem, type GeolithSystem } from './engine-types';
 import {
+  DEV_ENGINE_NONCE,
+  engineAssetUrl,
+  engineAssetVersion,
+} from './engine-urls';
+import { APP_VERSION } from './version';
+import {
   CD_MAIN_MEMBERS,
   classifyBiosMembers,
   normalizeBiosMemberNames,
@@ -213,10 +219,12 @@ export function loadDiscModule(): Promise<DiscModule | null> {
     const generation = ++discModuleGeneration;
     discModulePromise = (async () => {
       try {
-        const url = new URL(
+        // Versioned like every engine file (see engine-urls.ts).
+        const url = engineAssetUrl(
           `${import.meta.env.BASE_URL}engine/geolith.disc.js`,
           document.baseURI,
-        ).href;
+          engineAssetVersion(import.meta.env.DEV, APP_VERSION, DEV_ENGINE_NONCE),
+        );
         return (await import(/* @vite-ignore */ url)) as DiscModule;
       } catch (error) {
         console.warn('[neoweb] disc helper module unavailable', error);

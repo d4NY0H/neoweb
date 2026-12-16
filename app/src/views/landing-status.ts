@@ -12,6 +12,8 @@ export const REQUIRED_ROM_TEXT =
 export const REQUIRED_BIOS_TEXT =
   'Required — choose a MAME-format .zip matching the selected system';
 export const DISC_SYSTEM_NOTE = 'This disc image needs a CD system.';
+export const CARTRIDGE_SYSTEM_NOTE =
+  'This cartridge needs a cartridge system (AES, MVS or Universe BIOS).';
 export const BIOS_DETAILS_POINTER = 'BIOS zip problem — see details.';
 export const BIOS_DETAILS_MAX = 200;
 export const NO_FILE_SELECTED_TEXT = 'No file selected';
@@ -91,6 +93,8 @@ export interface StartBlockerInput {
   bios2Present: boolean;
   /** Disc image classified on a cartridge-only system. */
   discOnNonCd: boolean;
+  /** `.neo` cartridge classified on a CD system. */
+  cartridgeOnCd: boolean;
 }
 
 export function romNoFileStatus(): StatusModel {
@@ -207,11 +211,16 @@ export function firstBlocker(input: StartBlockerInput): StartBlocker {
   if (!input.romPresent || input.romError) return 'rom';
   if (!input.biosPresent || input.biosError || input.bios2Error) return 'bios';
   if (input.needsSecondBios && !input.bios2Present) return 'bios';
-  if (input.discOnNonCd) return 'system';
+  if (input.discOnNonCd || input.cartridgeOnCd) return 'system';
   return null;
 }
 
-/** Disc note is visible only for a disc image on a system without a CD drive. */
-export function discNote(discKind: boolean, isCd: boolean): string {
-  return discKind && !isCd ? DISC_SYSTEM_NOTE : '';
+/** System note: visible only when the game and the system do not fit. */
+export function discNote(
+  discKind: boolean,
+  isCd: boolean,
+  cartridge: boolean,
+): string {
+  if (discKind && !isCd) return DISC_SYSTEM_NOTE;
+  return cartridge && isCd ? CARTRIDGE_SYSTEM_NOTE : '';
 }

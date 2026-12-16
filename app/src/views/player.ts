@@ -28,10 +28,16 @@ import {
 import {
   exitFullscreen,
   isFullscreen,
+  nativeFullscreenElement,
   onFullscreenChange,
   toggleFullscreen,
 } from '../fullscreen';
 import { effectiveCoreOptions } from '../core-options';
+import {
+  DEV_ENGINE_NONCE,
+  engineAssetUrl,
+  engineAssetVersion,
+} from '../engine-urls';
 import type { AppState } from '../main';
 import { GamepadPoller } from '../player/gamepad';
 import {
@@ -57,6 +63,7 @@ import {
   StateStore,
   StateStoreError,
   openStateStore,
+  stateStoreConnectionLost,
   stateStoreErrorCode,
 } from '../player/state-store';
 import {
@@ -289,6 +296,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let stateRefreshDeferred = false;
   /** Set once at boot from file metadata plus a bounded content sample. */
   let gameFingerprint: string | null = null;
+  /** The engine stopped for good (worker crash or core failure). */
+  let engineFailed = false;
 
   const poller = new GamepadPoller(
     {
@@ -462,7 +471,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   }
 
   function resumeGame(): void {
-    if (!engine || !booted || !paused || closing) return;
+    if (!engine || !booted || !paused || closing || engineFailed) return;
     // A dead ring consumer is not resumable from here: the picture would run on
     // the wall-clock fallback while the sound stayed off. The audio overlay
     // owns that decision (Resume audio / Continue without sound).
@@ -489,7 +498,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * to `pageshow` / the tab becoming visible again.
    */
   function openMenu(fromGamepad = false, refreshState = true): void {
-    if (disposed || closing || !booted || menuOpen) return;
+    if (disposed || closing || !booted || menuOpen || engineFailed) return;
     // The audio overlay is a modal decision; the menu must not stack on it and
     // offer a Resume that would silently bypass recovery. A recovery in flight
     // must not be interrupted by a pause it did not ask for either.
@@ -520,9 +529,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * pause: a user-initiated close waits for an in-flight state request to
    * settle, while the two state actions close at once. Load additionally keeps
    * the game paused, because its state may only be applied and then resumed —
-   * never followed by frames of the live state (see `loadStateNow`).
+   * never followed by frames of the live state (see `loadStateNow`). `error`
+   * (the engine stopped for good) closes without resuming anything.
    */
-  function closeMenu(reason: 'user' | 'save' | 'load' = 'user'): void {
+  function closeMenu(reason: 'user' | 'save' | 'load' | 'error' = 'user'): void {
     if (!menuOpen) return;
     // A user-initiated close (Esc/M, Resume, backdrop) must not resume the game
     // while a save/load is in flight. The menu can only be open at that point
@@ -538,7 +548,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     menu.hidden = true;
     playerElement.classList.remove('is-menu-open');
     osd?.setMenuOpen(false);
-    if (!closing && reason !== 'load') resumeGame();
+    if (!closing && reason !== 'load' && reason !== 'error') resumeGame();
     // The sound path died while the menu was up (unreachable in practice: the
     // menu suspends the context): do not resume, show the recovery overlay.
     syncAudioOverlay();
@@ -664,17 +674,35 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   }
 
   function stateStore(): Promise<StateStore> {
-    stateStorePromise ??= openStateStore(() => {
-      // Another tab upgraded or closed the database: never keep this dead
-      // store, so the next menu action reopens (or surfaces unavailable).
-      stateStorePromise = null;
-    }).catch((error: unknown) => {
+    if (stateStorePromise) return stateStorePromise;
+    // A lost store can report late (a `close` event after it was replaced):
+    // only drop the cache while it still holds that store.
+    const forget = (): void => {
+      if (stateStorePromise === opening) stateStorePromise = null;
+    };
+    const opening: Promise<StateStore> = openStateStore(forget).catch((error: unknown) => {
       // A blocked/private-mode browser can recover (permission change), so a
       // later action may try to open again instead of caching the failure.
-      stateStorePromise = null;
+      forget();
       throw error;
     });
-    return stateStorePromise;
+    stateStorePromise = opening;
+    return opening;
+  }
+
+  /**
+   * Run one store call. A connection that died under the cached store (iOS
+   * drops it in the background without a `close` event) has already dropped
+   * itself from the cache; retry once on a fresh connection instead of
+   * failing every later action too.
+   */
+  async function withStateStore<T>(work: (store: StateStore) => Promise<T>): Promise<T> {
+    try {
+      return await work(await stateStore());
+    } catch (error) {
+      if (disposed || !stateStoreConnectionLost(error)) throw error;
+      return work(await stateStore());
+    }
   }
 
   function stateActionError(error: unknown, action: 'save' | 'load'): string {
@@ -710,9 +738,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     const fingerprint = stateFingerprint();
     if (!booted || disposed || !fingerprint) return;
     try {
-      const store = await stateStore();
       // Metadata only: opening the menu must not read a multi-megabyte state.
-      const record = await store.getMeta(fingerprint);
+      const record = await withStateStore((store) => store.getMeta(fingerprint));
       if (disposed) return;
       applyStateAvailability(record);
     } catch (error) {
@@ -757,8 +784,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     beginStateRequest();
     try {
       const bytes = await engine.saveState();
-      const store = await stateStore();
-      await store.put({
+      const record = {
         fingerprint,
         label: gameName,
         system: state.system,
@@ -766,7 +792,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         appVersion: APP_VERSION,
         savedAt: Date.now(),
         bytes,
-      });
+      };
+      await withStateStore((store) => store.put(record));
       if (!disposed) showToast('State saved');
     } catch (error) {
       if (!disposed) showToast(stateActionError(error, 'save'));
@@ -781,8 +808,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (!engine || !booted || stateBusy || !fingerprint) return;
     beginStateRequest();
     try {
-      const store = await stateStore();
-      const meta = await store.getMeta(fingerprint);
+      const meta = await withStateStore((store) => store.getMeta(fingerprint));
       if (!meta) {
         if (!disposed) showToast(NO_SAVE_HINT);
         return;
@@ -796,7 +822,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         if (!disposed) showToast(compatibility.message);
         return;
       }
-      const record = await store.getRecord(fingerprint);
+      const record = await withStateStore((store) => store.getRecord(fingerprint));
       if (!record) {
         if (!disposed) showToast(NO_SAVE_HINT);
         return;
@@ -955,7 +981,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * the context still reported `running`. The engine has stopped watching.
    */
   function onAudioStalled(): void {
-    if (disposed || closing || audioStalled) return;
+    if (disposed || closing || audioStalled || engineFailed) return;
     // A fatal boot/worker error owns the screen; a late trip must not cover it.
     if (!overlay.hidden && overlay.dataset.state === 'error') return;
     audioStalled = true;
@@ -1040,6 +1066,20 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let coreReady = false;
   let savedataNotice: string | null = null;
 
+  /**
+   * A running engine stopped for good: show why, keep the game frozen and
+   * keep the menu (and its Resume) out of the way. Back to library stays.
+   */
+  function showEngineFailure(title: string, message: string): void {
+    if (disposed || closing) return;
+    engineFailed = true;
+    if (menuOpen) closeMenu('error');
+    input.releaseAll();
+    setStatus('ERROR');
+    setOverlay('error', title, message);
+    overlayBackAction.focus();
+  }
+
   function handleEngineEvent(event: GeolithEngineEvent): void {
     if (disposed) return;
     switch (event.type) {
@@ -1072,7 +1112,9 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         positionScanlines();
         showDegradedNotice();
         syncConnectedGamepad();
-        setStatus('RUNNING');
+        // The worker's event arrives after boot(), which may already have
+        // paused a game that started in a hidden tab.
+        setStatus(paused ? 'PAUSED' : 'RUNNING');
         coreReady = true;
         if (savedataNotice) showToast(savedataNotice, 8000);
         else if (hasFinePointer) showToast('Esc or M opens the menu.', 4500);
@@ -1082,6 +1124,15 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       case 'exit':
         log('core stopped');
         return;
+      case 'error': {
+        // Main-thread path; the worker reports the same failure through
+        // onError. The engine has already stopped its frame loop.
+        const error = (event as { error?: unknown }).error;
+        const text = error instanceof Error ? error.message : String(error);
+        console.error('[neoweb] engine failed', error);
+        showEngineFailure('The emulator stopped', text);
+        return;
+      }
       case 'savedata-error':
         // The engine reports each transition into failure once, not every
         // retry. Persistent: the player must know progress may not stick.
@@ -1443,7 +1494,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     switch (event.code) {
       case 'Escape':
         // In native fullscreen the browser consumes Esc to leave fullscreen.
-        if (document.fullscreenElement) return;
+        if (nativeFullscreenElement()) return;
         // The audio overlay is modal: Esc must not open the menu underneath.
         if (audioStalled) return;
         event.preventDefault();
@@ -1500,6 +1551,17 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const log = (...args: unknown[]): void => {
     if (import.meta.env.DEV) console.info('[neoweb:player]', ...args);
   };
+
+  /**
+   * The tab went to the background during the boot: the hide handler skipped
+   * it (nothing was booted yet), so pause now, with the menu up, instead of
+   * letting the game run unseen. Checked right after start() on both paths
+   * rather than on the engine's `ready` event, which the main thread gets
+   * inside start() and the worker path only after boot() returned.
+   */
+  function pauseIfStartedHidden(): void {
+    if (document.visibilityState === 'hidden') openMenu();
+  }
 
   async function boot(): Promise<void> {
     // Landing created this while the Start click gesture was active. Whoever
@@ -1623,24 +1685,28 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       }
 
       setOverlay('loading', 'Loading engine…', 'Fetching the WebAssembly Geolith core.');
-      const sdkUrl = new URL(
-        `${import.meta.env.BASE_URL}engine/geolith.sdk.js`,
-        document.baseURI,
-      ).href;
-      // Module workers load the ESM wrapper around the classic Emscripten
-      // loader (see engine/scripts/emit-esm-wrapper.mjs). A per-boot query
-      // keeps a cached 304 without CORP/COEP headers from blocking the
-      // worker's module import.
-      const jsUrl = new URL(
-        `${import.meta.env.BASE_URL}engine/geolith.esm.js`,
-        document.baseURI,
+      // Every engine file carries the release (a per-page-load value in
+      // dev), so the 10-minute cache cannot mix files from two releases
+      // after a deploy (see engine-urls.ts).
+      const assetVersion = engineAssetVersion(
+        import.meta.env.DEV,
+        APP_VERSION,
+        DEV_ENGINE_NONCE,
       );
-      jsUrl.searchParams.set('v', Date.now().toString(36));
-      const wasmUrl = new URL(
-        `${import.meta.env.BASE_URL}engine/geolith.wasm`,
-        document.baseURI,
-      ).href;
-      log('engine sdk', sdkUrl, 'loader', jsUrl);
+      const engineUrl = (name: string): string =>
+        engineAssetUrl(
+          `${import.meta.env.BASE_URL}engine/${name}`,
+          document.baseURI,
+          assetVersion,
+        );
+      const sdkUrl = engineUrl('geolith.sdk.js');
+      // Module workers load the ESM wrapper around the classic Emscripten
+      // loader (see engine/scripts/emit-esm-wrapper.mjs); the main thread
+      // loads the classic loader itself.
+      const workerJsUrl = engineUrl('geolith.esm.js');
+      const mainJsUrl = engineUrl('geolith.js');
+      const wasmUrl = engineUrl('geolith.wasm');
+      log('engine sdk', sdkUrl, 'loader', workerJsUrl);
 
       const debugLog =
         new URLSearchParams(location.search).get('log') === 'debug'
@@ -1685,7 +1751,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           canvas,
           presentation,
           renderer,
-          jsUrl: jsUrl.href,
+          jsUrl: workerJsUrl,
           wasmUrl,
           assets: { rom, bios, bios2 },
           audioContext: preUnlockedAudio,
@@ -1696,7 +1762,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           onError: (error) => {
             if (disposed) return;
             console.error('[neoweb] worker engine failed', error);
-            setOverlay('error', 'Emulator worker failed', error.message);
+            // Before boot finished, boot() reports the same error itself.
+            if (!booted) {
+              setOverlay('error', 'Emulator worker failed', error.message);
+              return;
+            }
+            showEngineFailure('The emulator stopped', error.message);
           },
         });
         if (disposed) {
@@ -1709,11 +1780,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         audioEngine = workerEngine;
         state.engine = workerEngine;
         booted = true;
+        setOverlay('hidden');
+        setStatus('RUNNING');
         workerEngine.start();
         positionScanlines();
         poller.start();
-        setOverlay('hidden');
-        setStatus('RUNNING');
+        pauseIfStartedHidden();
         log('started (worker)');
         return;
       }
@@ -1748,6 +1820,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       });
       const instance = await sdk.load({
         canvasEl: canvas,
+        jsUrl: mainJsUrl,
+        wasmUrl,
         assets: { rom, bios, bios2 },
         options,
         renderer,
@@ -1768,11 +1842,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       engine = instance;
       state.engine = instance;
       booted = true;
+      setOverlay('hidden');
+      setStatus('RUNNING');
       instance.start();
       positionScanlines();
       poller.start();
-      setOverlay('hidden');
-      setStatus('RUNNING');
+      pauseIfStartedHidden();
       log('started');
     } catch (error) {
       if (!engine) releasePreUnlockedAudio();

@@ -173,6 +173,8 @@ function transferableBytes(bytes: Uint8Array): Uint8Array {
 
 export class WorkerEngine implements GeolithEngine {
   private readonly worker: Worker;
+  /** The worker script, probed when the worker fails before it booted. */
+  private readonly scriptUrl: string | null;
   private readonly canvas: HTMLCanvasElement;
   /** Replaced by the recovery ladder (new node or new context, same ring). */
   private audio: RingAudio;
@@ -236,8 +238,10 @@ export class WorkerEngine implements GeolithEngine {
     canvas: HTMLCanvasElement,
     audio: RingAudio,
     config: WorkerEngineConfig,
+    scriptUrl: string | null = null,
   ) {
     this.worker = worker;
+    this.scriptUrl = scriptUrl;
     this.canvas = canvas;
     this.audio = audio;
     this.presentation = config.presentation ?? 'offscreen';
@@ -842,6 +846,13 @@ export class WorkerEngine implements GeolithEngine {
       case 'ready':
         return;
       case 'error':
+        if (this.loadedSeen) {
+          // A started core failed (start error or a core trap): it never runs
+          // again, so state calls fail at once and the watchdog stops.
+          this.deadReason ??= message.message;
+          this.stopAudioWatchdog();
+          this.failStateWaiters(this.deadReason);
+        }
         this.rejectLoaded(new Error(message.message));
         this.onError(new Error(message.message));
         return;
@@ -905,8 +916,18 @@ export class WorkerEngine implements GeolithEngine {
     // cannot raise the audio overlay over the error one.
     this.deadReason = 'neoweb: the emulator worker crashed';
     this.stopAudioWatchdog();
-    this.rejectLoaded(error);
     this.failStateWaiters(this.deadReason);
+    // A script that never ran gives a bare error event. If the file is gone
+    // (an old tab after a deploy), say so instead of "crashed".
+    if (!this.loadedSeen && !event.message && this.scriptUrl) {
+      void workerScriptMissing(this.scriptUrl).then((missing) => {
+        const reported = missing ? new Error(UPDATED_RELOAD_MESSAGE) : error;
+        this.rejectLoaded(reported);
+        if (!this.destroyed) this.onError(reported);
+      });
+      return;
+    }
+    this.rejectLoaded(error);
     this.onError(error);
   };
 
@@ -989,22 +1010,46 @@ export class WorkerEngine implements GeolithEngine {
 }
 
 /**
- * Create the module worker with a unique query string.
+ * Create the module worker. Returns the script URL too, so a failed boot can
+ * tell a missing file (an old tab after a deploy) from a crash.
  *
- * Why: with COOP/COEP, a second `new Worker(sameUrl)` revalidates the cached
- * script and some static servers answer 304 without CORP/COEP headers; WebKit
- * then rejects the worker. A fresh URL guarantees a 200 with the isolation
- * headers. (A Blob bootstrap would work in production but breaks Vite's dev
- * worker module graph under COEP.)
+ * Production builds name the worker by its content hash, so the URL is
+ * already unique per release and the browser may cache it; the site's
+ * service worker (`coi-sw.js`) adds the isolation headers to every response,
+ * a revalidated 304 included. The dev server keeps a unique query per boot:
+ * there the URL is stable across edits, and a second `new Worker(sameUrl)`
+ * revalidates the cached script, which some servers answer with a 304
+ * without CORP/COEP headers that WebKit then rejects. (A Blob bootstrap would
+ * work in production but breaks Vite's dev worker module graph under COEP.)
  */
-function createEngineWorker(): Worker {
+function createEngineWorker(): { worker: Worker; url: string } {
   const url = new URL(engineWorkerUrl, document.baseURI);
-  url.searchParams.set(
-    'v',
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
-  );
-  return new Worker(url, { type: 'module' });
+  if (import.meta.env.DEV) {
+    url.searchParams.set(
+      'v',
+      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+    );
+  }
+  return { worker: new Worker(url, { type: 'module' }), url: url.href };
 }
+
+/**
+ * A worker that failed before it booted: was its script missing? An open tab
+ * still names the previous release's hashed worker file, which a deploy
+ * removed. Anything but a clear 404/410 keeps the original error.
+ */
+async function workerScriptMissing(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    return response.status === 404 || response.status === 410;
+  } catch {
+    return false;
+  }
+}
+
+/** Shown when the tab still runs a release whose worker file is gone. */
+export const UPDATED_RELOAD_MESSAGE =
+  'neoweb was updated since this page was opened. Reload the page to start the game.';
 
 export async function createWorkerEngine(
   config: WorkerEngineConfig,
@@ -1012,8 +1057,8 @@ export async function createWorkerEngine(
   const audio = await startRingAudio(config.audioContext);
   // Bounded by EXIT_FLUSH_TIMEOUT_MS; normally already settled.
   await previousWorkerExit;
-  const worker = createEngineWorker();
-  const engine = new WorkerEngine(worker, config.canvas, audio, config);
+  const { worker, url } = createEngineWorker();
+  const engine = new WorkerEngine(worker, config.canvas, audio, config, url);
   try {
     await engine.init(config);
   } catch (error) {

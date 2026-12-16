@@ -15,6 +15,8 @@ import { renderPlayer } from './views/player';
 export interface AppState {
   files: SelectedFiles;
   system: GeolithSystem;
+  /** True once the user picked the system; file-based detection stays off. */
+  systemManual: boolean;
   coreOptions: CoreOptions;
   engine: GeolithEngine | null;
   audioContext: AudioContext | null;
@@ -29,6 +31,7 @@ export interface AppState {
 export const appState: AppState = {
   files: { rom: null, bios: null, bios2: null, disc: [] },
   system: 'uni',
+  systemManual: false,
   coreOptions: readCoreOptions(),
   engine: null,
   audioContext: null,
