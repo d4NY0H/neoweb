@@ -280,7 +280,9 @@ code {
   display: grid;
   grid-template-columns: 1fr;
   gap: var(--space-3);
-  align-items: start;
+  /* Stretch the System card to the row height so the grid gap below it
+     matches the gap between the two cards on every breakpoint. */
+  align-items: stretch;
 }
 
 @media (min-width: 960px) {
@@ -478,9 +480,10 @@ code {
   font-weight: 700;
 }
 
-/* Core options: collapsed <details> panel at the bottom of the landing page. */
+/* Core options: collapsed <details> panel spanning the landing grid below the
+   Library and System cards, so its gap equals the grid gap at every width. */
 .core-options {
-  margin-top: var(--space-3);
+  grid-column: 1 / -1;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: linear-gradient(180deg, rgba(22, 22, 28, 0.92), rgba(13, 13, 17, 0.92));
@@ -547,13 +550,9 @@ code {
   min-width: 0;
 }
 
+/* Typography comes from .field-label, matching the System "Hardware" label. */
 .core-options-heading {
   margin: 0 0 4px;
-  color: var(--text-dim);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
 }
 
 .core-options-row {
@@ -572,11 +571,6 @@ code {
   outline: 3px solid var(--amber);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
-}
-
-.core-options .nw-switch:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .core-options-note {

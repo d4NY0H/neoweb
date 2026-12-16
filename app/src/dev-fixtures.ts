@@ -21,7 +21,7 @@
  * the explicit `fixtureRom`/`fixtureBios` parameters win.
  *
  * Optional parameters:
- *   fixtureBios2   second BIOS zip (cdf/cdt)
+ *   fixtureBios2   optional second/auxiliary BIOS zip
  *   fixtureSystem  force a hardware system (e.g. `cdz`, `mvs`)
  *   fixtureDisc    comma-separated cue/track URLs selected together
  */

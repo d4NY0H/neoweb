@@ -19,9 +19,9 @@
  *   second. 6 s means "the handle is broken", not "the file is big".
  * - `VFS`: the cue sheet only (a few KB; tracks stay as Blob handles, never
  *   copied), plus the lazy disc helper. 15 s covers a slow module load.
- * - `ZIP`: every selected BIOS zip (one, or two when an older cdf/cdt main is
- *   paired with neocdz.zip) read in full through the disc helper, including
- *   the module load and member listing. 20 s keeps a slow SD card from being
+ * - `ZIP`: every selected BIOS zip (one, or two when a main is paired with a
+ *   second/auxiliary zip) read in full through the disc helper, including the
+ *   module load and member listing. 20 s keeps a slow SD card from being
  *   mistaken for a hang and covers two near-32 MB zips read one after the other.
  * - `VALIDATE`: the post-pick tail may read two BIOS zips and run two engine
  *   checks; 30 s covers both sequentially.
@@ -37,7 +37,7 @@ export const START_GUARD_HEADER_MS = 6000;
 /** Cue sheet + disc helper load; no track data is read on the landing page. */
 export const START_GUARD_VFS_MS = 15000;
 
-/** Every selected BIOS zip (up to two with an older cdf/cdt pair), full read via the helper. */
+/** Every selected BIOS zip (up to two with a second/auxiliary zip), full read via the helper. */
 export const START_GUARD_ZIP_MS = 20000;
 
 /** Post-pick validation tail: up to two zip reads plus engine checks. */

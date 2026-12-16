@@ -275,7 +275,7 @@ type BiosKind = 'front' | 'neocdz' | 'cart' | 'irrmaze' | 'stray';
 export interface BiosPair {
   /** Main BIOS zip (or the only one). */
   main: File | null;
-  /** Second BIOS: neocdz.zip only for an older cdf/cdt main lacking 000-lo.lo, irrmaze.zip for The Irritating Maze. */
+  /** Second BIOS: irrmaze.zip for The Irritating Maze; a neocdz.zip auxiliary is kept only as a defensive fallback when a cdf/cdt main lacks 000-lo.lo. */
   aux: File | null;
   /** A picked file that is not a BIOS (a game, a disc image, a huge archive). */
   stray: File | null;
@@ -324,8 +324,9 @@ async function biosKind(file: File): Promise<BiosKind> {
  * Route the picked files into the two BIOS slots from their contents alone.
  *
  * Deliberately independent of the hardware selector: a front/top-loader set
- * plus a neocdz set is always main + second BIOS, in either order, even while
- * the selector still says "Universe BIOS" — the system is derived afterwards.
+ * plus a neocdz set is kept as main + auxiliary in either order (defensive
+ * fallback; MAME neocd.zip includes 000-lo.lo), even while the selector still
+ * says "Universe BIOS" — the system is derived afterwards.
  *
  * `existing` keeps the complementary slot across picks, so the second CD zip
  * can be added later. A new main family (a cartridge set after a CD set, or
@@ -374,7 +375,7 @@ export async function routeBiosFiles(
     kinds.delete('front');
     kinds.delete('neocdz');
   } else if (pickedMainKind === 'front') {
-    // Keep an existing neocdz set: it becomes the second BIOS of the pair.
+    // Keep an existing neocdz set as the defensive auxiliary second BIOS.
     kinds.delete('cart');
   } else if (pickedMainKind === 'neocdz' && !kinds.has('front')) {
     kinds.delete('cart');

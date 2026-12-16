@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as coreOptionsModule from '../src/core-options.ts';
 import {
   CORE_OPTIONS_STORAGE_KEY,
   CORE_OPTION_LABELS,
   DEFAULT_CORE_OPTIONS,
-  coreSwitchDisabled,
   effectiveCoreOptions,
-  isCdOptionAvailable,
   parseCoreOptions,
   readCoreOptions,
   sanitizeCoreOptions,
@@ -171,16 +170,12 @@ test('storage failures never throw', () => {
   assert.doesNotThrow(() => writeCoreOptions(ALL_ON, null));
 });
 
-test('isCdOptionAvailable recognises exactly the CD systems', () => {
-  for (const system of ['cdf', 'cdt', 'cdz', 'cdu']) {
-    assert.equal(isCdOptionAvailable(system), true, system);
-  }
-  for (const system of ['uni', 'mvs', 'aes', '', 'unknown']) {
-    assert.equal(isCdOptionAvailable(system), false, system);
-  }
+test('core options module has no per-system UI disabling helpers', () => {
+  assert.equal('coreSwitchDisabled' in coreOptionsModule, false);
+  assert.equal('isCdOptionAvailable' in coreOptionsModule, false);
 });
 
-test('effectiveCoreOptions maps cartridge and CD systems including cdu', () => {
+test('effectiveCoreOptions ignores fast CD loading on cartridges and maps CD systems including cdu', () => {
   for (const system of ['uni', 'mvs', 'aes']) {
     assert.deepEqual(effectiveCoreOptions(ALL_ON, system), {
       cdSkipLoading: false,
@@ -198,17 +193,6 @@ test('effectiveCoreOptions maps cartridge and CD systems including cdu', () => {
       effectiveCoreOptions({ cdSkipLoading: false, overclock: true }, system),
       { cdSkipLoading: false, overclock: true },
     );
-  }
-});
-
-test('coreSwitchDisabled disables only fast CD loading off CD and keeps overclock enabled', () => {
-  for (const system of ['uni', 'mvs', 'aes']) {
-    assert.equal(coreSwitchDisabled('cdSkipLoading', system), true);
-    assert.equal(coreSwitchDisabled('overclock', system), false);
-  }
-  for (const system of ['cdf', 'cdt', 'cdz', 'cdu']) {
-    assert.equal(coreSwitchDisabled('cdSkipLoading', system), false);
-    assert.equal(coreSwitchDisabled('overclock', system), false);
   }
 });
 

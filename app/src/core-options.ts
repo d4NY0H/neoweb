@@ -1,6 +1,7 @@
 /**
  * Pre-game core options: validation, defaults, persistence and the effective
- * mapping shared by the landing UI and the engine boot.
+ * mapping used for the engine boot. The landing UI always shows and edits the
+ * stored raw preference for every system.
  *
  * Deliberately import-free so Node 26 can load this module directly in the
  * unit tests (`app/tests/core-options.test.mjs`).
@@ -44,7 +45,7 @@ const CD_OPTION_SYSTEMS: ReadonlySet<string> = new Set([
   'cdu',
 ]);
 
-export function isCdOptionAvailable(system: string): boolean {
+function isCdOptionAvailable(system: string): boolean {
   return CD_OPTION_SYSTEMS.has(system);
 }
 
@@ -128,9 +129,10 @@ export function writeCoreOptions(
 }
 
 /**
- * The single effective mapping shared by the landing display and the engine
- * boot: non-CD systems force CD loading fast-forward off; overclock passes
- * through unchanged. All CD systems, including `cdu`, support the option.
+ * The single effective mapping used by the engine boot (and player stats):
+ * non-CD systems force CD loading fast-forward off; the stored preference is
+ * left untouched for the next system switch. Overclock passes through
+ * unchanged. All CD systems, including `cdu`, support the option.
  */
 export function effectiveCoreOptions(
   options: CoreOptions,
@@ -141,17 +143,4 @@ export function effectiveCoreOptions(
     cdSkipLoading: cd && options.cdSkipLoading === true,
     overclock: options.overclock === true,
   };
-}
-
-/**
- * Whether a switch must render disabled for the given system. Fast CD loading
- * is disabled for cartridge systems (where the group is hidden too);
- * overclock is always available.
- */
-export function coreSwitchDisabled(
-  key: keyof CoreOptions,
-  system: string,
-): boolean {
-  if (key === 'overclock') return false;
-  return !isCdOptionAvailable(system);
 }

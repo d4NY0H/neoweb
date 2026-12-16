@@ -236,7 +236,7 @@ test('cdf/cdt decision: old main needs aux, aux supplies and is validated', asyn
   assert.deepEqual(decideCdAuxBios('cdf', oldMain, false), {
     ok: false,
     message:
-      'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a current MAME neocd.zip that includes 000-lo.lo)',
+      'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a MAME neocd.zip that includes 000-lo.lo)',
   });
   assert.deepEqual(decideCdAuxBios('cdf', oldMain, true), {
     ok: true,

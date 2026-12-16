@@ -40,9 +40,9 @@ export function normalizeBiosMemberNames(
 }
 
 /**
- * True when a BIOS archive directly contains 000-lo.lo. Current MAME
- * neocd.zip sets include it, so cdf/cdt need no second neocdz.zip; older sets
- * without it still need the auxiliary archive to supply 000-lo.lo.
+ * True when a BIOS archive directly contains 000-lo.lo. MAME neocd.zip sets
+ * include it, so cdf/cdt need only that zip; the auxiliary neocdz.zip fallback
+ * exists only for a repacked or trimmed main lacking 000-lo.lo.
  */
 export function biosHasLoTables(names: readonly string[] | null): boolean {
   return (names ?? []).some((name) => {

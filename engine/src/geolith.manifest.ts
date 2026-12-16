@@ -26,7 +26,7 @@ export const manifest: EngineManifest = {
       required: true,
       accept: ['.zip'],
       description:
-        'MAME-format BIOS zip: neogeo.zip for MVS/Universe BIOS mode, aes.zip for AES console mode, neocd.zip / neocdz.zip for the CD systems.',
+        'MAME-format BIOS zip: neogeo.zip for MVS/Universe BIOS mode, aes.zip for AES console mode, neocd.zip for cdf/cdt and neocdz.zip for cdz/cdu.',
     },
     {
       key: 'bios2',
@@ -34,7 +34,7 @@ export const manifest: EngineManifest = {
       required: false,
       accept: ['.zip'],
       description:
-        'Auxiliary BIOS zip: neocdz.zip for older cdf/cdt neocd.zip sets without 000-lo.lo (a current MAME neocd.zip supplies it directly), or irrmaze.zip for The Irritating Maze.',
+        'Auxiliary BIOS zip: irrmaze.zip for The Irritating Maze (supplies 236-bios.sp1).',
     },
   ],
   input: 'geolith',

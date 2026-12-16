@@ -46,15 +46,11 @@ const EXPECTED = {
   cdf: {
     archive: 'neocd.zip',
     members: ['front-sp1.bin', '000-lo.lo'],
-    secondArchive: 'neocdz.zip',
-    secondMembers: ['000-lo.lo'],
     row: 'CD front loader',
   },
   cdt: {
     archive: 'neocd.zip',
     members: ['top-sp1.bin', '000-lo.lo'],
-    secondArchive: 'neocdz.zip',
-    secondMembers: ['000-lo.lo'],
     row: 'CD top loader',
   },
   cdz: {
@@ -71,15 +67,10 @@ const EXPECTED = {
 
 /** Every archive and member the system needs, in one list. */
 function expectedNames(expected) {
-  return [
-    expected.archive,
-    ...expected.members,
-    ...(expected.secondArchive ? [expected.secondArchive] : []),
-    ...(expected.secondMembers ?? []),
-  ];
+  return [expected.archive, ...expected.members];
 }
 
-/** First cell of every data row in the README BIOS table. */
+/** Every data row in the README BIOS table. */
 function readmeBiosRows() {
   const heading = '| System | BIOS zip and members | Second BIOS |';
   const start = readme.indexOf(heading);
@@ -92,7 +83,7 @@ function readmeBiosRows() {
     .slice(2) // heading and separator
     .map((line) => {
       const cells = line.split('|').map((cell) => cell.trim());
-      return { label: cells[1], text: line };
+      return { label: cells[1], text: line, second: cells[3] ?? '' };
     });
 }
 
@@ -143,21 +134,56 @@ test('the Irritating Maze README row names the main and auxiliary members', () =
   assert.ok(row.text.includes('236-bios.sp1'));
 });
 
-test('cdf/cdt hints and README list current 000-lo.lo sets and older second-BIOS sets', () => {
+test('cdf/cdt hints and README list only neocd.zip with 000-lo.lo, with no older-set or second-BIOS claim', () => {
   for (const [system, expected] of [
     ['cdf', EXPECTED.cdf],
     ['cdt', EXPECTED.cdt],
   ]) {
     const hint = SYSTEM_BIOS_HINTS[system];
-    assert.match(hint, /current MAME neocd\.zip/i, `${system}: ${hint}`);
-    assert.match(hint, /older/i, `${system}: ${hint}`);
-    assert.match(hint, /neocdz\.zip/, `${system}: ${hint}`);
+    assert.match(hint, /neocd\.zip/, `${system}: ${hint}`);
+    assert.match(hint, /000-lo\.lo/, `${system}: ${hint}`);
+    assert.doesNotMatch(hint, /older/i, `${system}: ${hint}`);
+    assert.doesNotMatch(hint, /neocdz\.zip/i, `${system}: ${hint}`);
+    assert.doesNotMatch(hint, /second BIOS/i, `${system}: ${hint}`);
 
     const row = rows.find((candidate) => candidate.label === expected.row);
     assert.ok(row, `README has no BIOS row for ${expected.row}`);
-    assert.match(row.text, /current MAME/i, expected.row);
-    assert.match(row.text, /missing/i, expected.row);
-    assert.match(row.text, /neocdz\.zip/, expected.row);
+    assert.match(row.text, /neocd\.zip/, expected.row);
+    assert.match(row.text, /000-lo\.lo/, expected.row);
+    assert.doesNotMatch(row.text, /older/i, expected.row);
+    assert.doesNotMatch(row.text, /neocdz\.zip/i, expected.row);
+    assert.doesNotMatch(row.text, /only if/i, expected.row);
+    assert.equal(
+      row.second,
+      '',
+      `${expected.row} README row must have an empty Second BIOS cell`,
+    );
+  }
+});
+
+test('README BIOS table lists a second BIOS only for The Irritating Maze', () => {
+  for (const row of rows) {
+    if (row.label === 'The Irritating Maze') {
+      assert.match(row.second, /irrmaze\.zip/);
+      assert.match(row.second, /236-bios\.sp1/);
+    } else {
+      assert.equal(
+        row.second,
+        '',
+        `${row.label} README row must not list a second BIOS`,
+      );
+    }
+  }
+});
+
+test('README and hints no longer claim older neocd.zip sets or the false paragraph', () => {
+  assert.doesNotMatch(readme, /older .*neocd\.zip/i);
+  assert.doesNotMatch(readme, /older sets also need/i);
+  assert.doesNotMatch(readme, /only if `?000-lo\.lo`? is missing/i);
+  assert.doesNotMatch(readme, /Current MAME `neocd\.zip` sets/);
+  assert.doesNotMatch(readme, /All BIOS and game archives must be flat/i);
+  for (const [system, hint] of Object.entries(SYSTEM_BIOS_HINTS)) {
+    assert.doesNotMatch(hint, /older sets/i, `${system}: ${hint}`);
   }
 });
 

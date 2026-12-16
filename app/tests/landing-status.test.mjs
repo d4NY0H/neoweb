@@ -117,7 +117,7 @@ test('blocker priority: ROM errors beat BIOS, second-BIOS errors hit the BIOS ro
   );
 });
 
-test('old-style cdf main without 000-lo.lo: second BIOS missing once, bios blocker', () => {
+test('defensive fallback: cdf main without 000-lo.lo needs second BIOS once, bios blocker', () => {
   const bios = biosStatus({
     ...EMPTY_BIOS,
     main: { name: 'neocd.zip', sizeText: '128 KiB' },
@@ -138,7 +138,7 @@ test('old-style cdf main without 000-lo.lo: second BIOS missing once, bios block
   );
 });
 
-test('current cdf/cdt main with 000-lo.lo: no second-BIOS error or blocker', () => {
+test('cdf/cdt main with 000-lo.lo: no second-BIOS error or blocker', () => {
   const bios = biosStatus({
     ...EMPTY_BIOS,
     main: { name: 'neocd.zip', sizeText: '256 KiB' },

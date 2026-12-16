@@ -13,9 +13,8 @@ export type GeolithLogLevel = 'debug' | 'info' | 'warn' | 'error' | 'off';
 export interface GeolithOptions {
   /**
    * Hardware to emulate. Determines which BIOS zip the core expects:
-   * aes.zip (aes), neogeo.zip (mvs/uni), neocd.zip for cdf/cdt (a current
-   * MAME set includes 000-lo.lo; older sets also need a second neocdz.zip as
-   * aux), neocdz.zip (cdz/cdu).
+   * aes.zip (aes), neogeo.zip (mvs/uni), neocd.zip for cdf/cdt (correct MAME
+   * sets include 000-lo.lo; no second BIOS is needed), neocdz.zip (cdz/cdu).
    *
    * Left unset, the cartridge systems are inferred from the BIOS zip's
    * contents; the CD systems must be selected explicitly.
@@ -145,7 +144,7 @@ export const GEOLITH_OPTIONS_SCHEMA: JSONSchema = {
       enum: ['aes', 'mvs', 'uni', 'cdf', 'cdt', 'cdz', 'cdu'],
       default: 'uni',
       description:
-        'Hardware to emulate: aes (console, aes.zip), mvs (arcade, neogeo.zip), uni (Universe BIOS, neogeo.zip), or the experimental CD systems cdf/cdt (neocd.zip; a current MAME set includes 000-lo.lo, older sets also need neocdz.zip) and cdz/cdu (neocdz.zip). Unset, the cartridge systems are inferred from the BIOS zip.',
+        'Hardware to emulate: aes (console, aes.zip), mvs (arcade, neogeo.zip), uni (Universe BIOS, neogeo.zip), or the experimental CD systems cdf/cdt (neocd.zip; correct MAME sets include 000-lo.lo, no second BIOS needed) and cdz/cdu (neocdz.zip). Unset, the cartridge systems are inferred from the BIOS zip.',
     },
     region: {
       type: 'string',

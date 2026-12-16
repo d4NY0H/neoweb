@@ -1,7 +1,8 @@
 /**
- * Core options on the landing page: collapsed details block, CD group
- * visibility and per-system disabled rules, persistence across reload, and
- * plumbing into both engine paths (worker init options and ?engine=main stats).
+ * Core options on the landing page: collapsed details block, always-visible
+ * and always-adjustable switches on every system, card spacing and heading
+ * typography, persistence across reload, and plumbing into both engine paths
+ * (worker init options and ?engine=main stats).
  *
  * The synthetic cartridge/BIOS fixtures are generated in memory, like the
  * other browser tests.
@@ -124,15 +125,13 @@ test('core options block starts collapsed with accessible switches and 44 px tar
   await details.locator('summary').click();
   await page.waitForFunction(() => document.querySelector('details[data-core-options]')?.open === true);
 
-  // Default system is uni (cartridge): CD group hidden and its switch disabled.
-  assert.equal(
-    await page.locator('[data-core-group="cd"]').isHidden(),
-    true,
-  );
+  // Default system is uni (cartridge): both groups and switches stay visible
+  // and enabled, showing the stored raw preference.
+  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
   assert.equal(await page.locator('[data-core-group="hacks"]').isVisible(), true);
   assert.deepEqual(await switchState('cdSkipLoading'), {
     checked: 'false',
-    disabled: true,
+    disabled: false,
   });
   assert.deepEqual(await switchState('overclock'), {
     checked: 'false',
@@ -146,9 +145,12 @@ test('core options block starts collapsed with accessible switches and 44 px tar
   );
 
   // Every switch is a real role=switch with an accessible label/description and
-  // a 44 px minimum touch target (even when the CD group is hidden, its own
-  // layout is irrelevant; check the visible switches and later the CD ones).
-  assert.equal(await switchLocator('overclock').getAttribute('role'), 'switch');
+  // a 44 px minimum touch target.
+  for (const key of ['cdSkipLoading', 'overclock']) {
+    assert.equal(await switchLocator(key).getAttribute('role'), 'switch');
+    const box = await switchLocator(key).boundingBox();
+    assert.ok(box && box.height >= 44, `${key} switch min 44 px`);
+  }
   assert.match(
     (await switchLocator('overclock').textContent()) ?? '',
     /overclock/i,
@@ -157,8 +159,6 @@ test('core options block starts collapsed with accessible switches and 44 px tar
     await switchLocator('overclock').getAttribute('aria-describedby'),
     'core-options-overclock-note',
   );
-  const overclockBox = await switchLocator('overclock').boundingBox();
-  assert.ok(overclockBox && overclockBox.height >= 44, 'overclock switch min 44 px');
   const summaryBox = await details.locator('summary').boundingBox();
   assert.ok(summaryBox && summaryBox.height >= 44, 'summary min 44 px');
   // The landing page has no .nw-player tokens: the switch track must still
@@ -171,17 +171,6 @@ test('core options block starts collapsed with accessible switches and 44 px tar
     });
   assert.deepEqual(trackBorder, { width: '1px', style: 'solid' });
 
-  await selectSystem('cdz');
-  await page.waitForFunction(
-    () => !document.querySelector('[data-core-group="cd"]')?.hidden,
-  );
-  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
-  assert.deepEqual(await switchState('cdSkipLoading'), {
-    checked: 'false',
-    disabled: false,
-  });
-  const cdBox = await switchLocator('cdSkipLoading').boundingBox();
-  assert.ok(cdBox && cdBox.height >= 44, 'cdSkipLoading switch min 44 px');
   assert.equal(
     (await switchLocator('cdSkipLoading').textContent())?.trim(),
     'Fast CD loading (experimental)',
@@ -201,19 +190,35 @@ test('core options block starts collapsed with accessible switches and 44 px tar
     (await page.locator('[data-core-options]').textContent()) ?? '',
     /speed hack/i,
   );
+
+  await selectSystem('cdz');
+  await page.waitForFunction(
+    () => document.querySelector('#system-select')?.value === 'cdz',
+  );
+  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
+  assert.deepEqual(await switchState('cdSkipLoading'), {
+    checked: 'false',
+    disabled: false,
+  });
 });
 
-test('fast CD loading stays available on cdu and is hidden/disabled on cartridges', async () => {
+test('fast CD loading is always visible and adjustable across cartridge and CD systems', async () => {
   await page.goto(`${baseUrl}/`);
   await page.locator('details[data-core-options] summary').click();
-  await selectSystem('cdz');
 
+  // Default uni is a cartridge system: the CD switch still toggles and saves.
+  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
   await switchLocator('cdSkipLoading').click();
   assert.deepEqual(await switchState('cdSkipLoading'), {
     checked: 'true',
     disabled: false,
   });
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
+    '{"version":1,"cdSkipLoading":true,"overclock":false}',
+  );
 
+  // Switching to a CD system keeps the stored preference and adjustment.
   await selectSystem('cdu');
   await page.waitForFunction(
     () => document.querySelector('#system-select')?.value === 'cdu',
@@ -228,19 +233,30 @@ test('fast CD loading stays available on cdu and is hidden/disabled on cartridge
   });
   assert.equal(await switchLocator('cdSpeedHack').count(), 0);
 
-  // Cartridge systems hide the CD group and disable its switch.
+  // Switching back to a cartridge system keeps it visible, enabled, and true.
   await selectSystem('uni');
   await page.waitForFunction(
-    () => document.querySelector('[data-core-group="cd"]')?.hidden === true,
+    () => document.querySelector('#system-select')?.value === 'uni',
   );
-  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), false);
+  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
   assert.deepEqual(await switchState('cdSkipLoading'), {
-    checked: 'false',
-    disabled: true,
+    checked: 'true',
+    disabled: false,
   });
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
     '{"version":1,"cdSkipLoading":true,"overclock":false}',
+  );
+
+  // A click on the cartridge system still toggles and persists.
+  await switchLocator('cdSkipLoading').click();
+  assert.deepEqual(await switchState('cdSkipLoading'), {
+    checked: 'false',
+    disabled: false,
+  });
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
+    '{"version":1,"cdSkipLoading":false,"overclock":false}',
   );
 });
 
@@ -258,14 +274,24 @@ test('core options persist in localStorage and restore after reload', async () =
 
   await page.reload();
   await page.locator('details[data-core-options]').waitFor();
-  // Selection resets to default uni; overclock is restored immediately.
+  await page.locator('details[data-core-options] summary').click();
+  await page.waitForFunction(
+    () => document.querySelector('details[data-core-options]')?.open === true,
+  );
+  // Selection resets to default uni; both raw preferences are restored
+  // immediately and both switches are adjustable.
+  assert.equal(await page.locator('[data-core-group="cd"]').isVisible(), true);
   assert.deepEqual(await switchState('overclock'), {
+    checked: 'true',
+    disabled: false,
+  });
+  assert.deepEqual(await switchState('cdSkipLoading'), {
     checked: 'true',
     disabled: false,
   });
   await selectSystem('cdz');
   await page.waitForFunction(
-    () => document.querySelector('[data-core-group="cd"]')?.hidden === false,
+    () => document.querySelector('#system-select')?.value === 'cdz',
   );
   assert.deepEqual(await switchState('cdSkipLoading'), {
     checked: 'true',
@@ -281,6 +307,115 @@ test('core options persist in localStorage and restore after reload', async () =
     checked: 'true',
     disabled: false,
   });
+});
+
+test('Core options card spacing matches the System/Library gap at desktop and mobile', async () => {
+  await page.goto(`${baseUrl}/`);
+  await page.locator('[data-core-options]').waitFor();
+
+  const measure = () =>
+    page.evaluate(() => {
+      const panel = (headingId) => {
+        const heading = document.getElementById(headingId);
+        const rect = heading?.closest('.panel')?.getBoundingClientRect();
+        if (!rect) throw new Error(`missing panel ${headingId}`);
+        return rect;
+      };
+      const library = panel('library-heading');
+      const system = panel('system-heading');
+      const core = document
+        .querySelector('[data-core-options]')
+        ?.getBoundingClientRect();
+      if (!core) throw new Error('missing core options card');
+      const grid = document.querySelector('.landing-grid');
+      if (!grid) throw new Error('missing landing grid');
+      const style = getComputedStyle(grid);
+      const stacked = system.top >= library.bottom - 1;
+      const systemLibraryGap = stacked
+        ? system.top - library.bottom
+        : system.left - library.right;
+      const systemCoreGap = core.top - system.bottom;
+      const rowGap = parseFloat(style.rowGap);
+      const columnGap = parseFloat(style.columnGap);
+      return { stacked, systemLibraryGap, systemCoreGap, rowGap, columnGap };
+    });
+
+  const desktop = await measure();
+  assert.equal(desktop.stacked, false, 'desktop layout is two columns');
+  assert.ok(desktop.systemLibraryGap > 0, 'desktop System/Library gap');
+  assert.ok(
+    Math.abs(desktop.systemCoreGap - desktop.systemLibraryGap) <= 0.5,
+    `desktop gap mismatch: card ${desktop.systemCoreGap}, System/Library ${desktop.systemLibraryGap}`,
+  );
+  assert.ok(
+    Math.abs(desktop.systemCoreGap - desktop.rowGap) <= 0.5,
+    `desktop gap ${desktop.systemCoreGap} vs row gap ${desktop.rowGap}`,
+  );
+  assert.ok(
+    Math.abs(desktop.systemLibraryGap - desktop.columnGap) <= 0.5,
+    `desktop gap ${desktop.systemLibraryGap} vs column gap ${desktop.columnGap}`,
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => window.innerWidth === 390);
+  const mobile = await measure();
+  assert.equal(mobile.stacked, true, 'mobile layout is stacked');
+  assert.ok(mobile.systemLibraryGap > 0, 'mobile System/Library gap');
+  assert.ok(
+    Math.abs(mobile.systemCoreGap - mobile.systemLibraryGap) <= 0.5,
+    `mobile gap mismatch: card ${mobile.systemCoreGap}, System/Library ${mobile.systemLibraryGap}`,
+  );
+  assert.ok(
+    Math.abs(mobile.systemCoreGap - mobile.rowGap) <= 0.5,
+    `mobile gap ${mobile.systemCoreGap} vs row gap ${mobile.rowGap}`,
+  );
+});
+
+test('Core options group headings match the Hardware label typography', async () => {
+  await page.goto(`${baseUrl}/`);
+  await page.locator('details[data-core-options] summary').click();
+  await page.waitForFunction(
+    () => document.querySelector('details[data-core-options]')?.open === true,
+  );
+
+  const typography = await page.evaluate(() => {
+    const read = (element) => {
+      const style = getComputedStyle(element);
+      return {
+        fontFamily: style.fontFamily,
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        letterSpacing: style.letterSpacing,
+        lineHeight: style.lineHeight,
+        textTransform: style.textTransform,
+        color: style.color,
+      };
+    };
+    const hardware = document.querySelector(
+      'label.field-label[for="system-select"]',
+    );
+    if (!hardware) throw new Error('missing Hardware label');
+    const headings = [...document.querySelectorAll('.core-options-heading')];
+    return {
+      hardware: read(hardware),
+      headings: headings.map((heading) => ({
+        text: heading.textContent?.trim(),
+        style: read(heading),
+      })),
+    };
+  });
+
+  assert.deepEqual(
+    typography.headings.map((heading) => heading.text),
+    ['CD', 'Hacks'],
+  );
+  for (const heading of typography.headings) {
+    assert.deepEqual(
+      heading.style,
+      typography.hardware,
+      `${heading.text} heading must match the Hardware label`,
+    );
+  }
 });
 
 test('worker init receives effective core options and stats agree', async () => {
@@ -302,11 +437,26 @@ test('worker init receives effective core options and stats agree', async () => 
   await page.goto(`${baseUrl}/`);
   await page.locator('details[data-core-options] summary').click();
   await switchLocator('overclock').click();
+  // Toggle the CD preference on the default cartridge system: the raw
+  // preference is stored and displayed, but the engine mapping ignores it.
+  await switchLocator('cdSkipLoading').click();
+  assert.deepEqual(await switchState('cdSkipLoading'), {
+    checked: 'true',
+    disabled: false,
+  });
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
+    '{"version":1,"cdSkipLoading":true,"overclock":true}',
+  );
   await chooseSyntheticCartridge({ uni: true });
   // Auto-detect may choose uni from the BIOS members; pin it explicitly so the
   // test always boots the design's uni case.
   await selectSystem('uni');
   await waitForStatus(page, 'bios', { tone: 'ok' });
+  assert.deepEqual(await switchState('cdSkipLoading'), {
+    checked: 'true',
+    disabled: false,
+  });
   await page.locator('[data-action="start-windowed"]').click();
   await waitForPlayerRunning(page);
 
@@ -335,6 +485,7 @@ test('main-thread path receives overclock and reports it in stats', async () => 
   await page.goto(`${baseUrl}/?engine=main`);
   await page.locator('details[data-core-options] summary').click();
   await switchLocator('overclock').click();
+  await switchLocator('cdSkipLoading').click();
   await chooseSyntheticCartridge();
   await page.locator('[data-action="start-windowed"]').click();
   await waitForPlayerRunning(page);

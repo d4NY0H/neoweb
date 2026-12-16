@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.9**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.10**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -49,8 +49,8 @@ never uploaded. Only use dumps you are allowed to use.
 | Universe BIOS | `neogeo.zip` — `uni-bios_4_0.rom`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
 | MVS (US) | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
 | AES (US) | `aes.zip` — `neo-epo.bin`, `000-lo.lo` | |
-| CD front loader | `neocd.zip` — `front-sp1.bin`, `000-lo.lo` (current MAME sets) | only if `000-lo.lo` is missing: `neocdz.zip` — `000-lo.lo` |
-| CD top loader | `neocd.zip` — `top-sp1.bin`, `000-lo.lo` (current MAME sets) | only if `000-lo.lo` is missing: `neocdz.zip` — `000-lo.lo` |
+| CD front loader | `neocd.zip` — `front-sp1.bin`, `000-lo.lo` | |
+| CD top loader | `neocd.zip` — `top-sp1.bin`, `000-lo.lo` | |
 | CDZ | `neocdz.zip` — `neocd.bin`, `000-lo.lo` | |
 | CD Universe BIOS | `neocdz.zip` — `uni-bioscd33.rom`, `000-lo.lo` | |
 | The Irritating Maze | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` (same as MVS) | `irrmaze.zip` — `236-bios.sp1` |
@@ -58,12 +58,9 @@ never uploaded. Only use dumps you are allowed to use.
 neoweb always runs the US region, so the MVS and AES cartridge sets are the US
 ones (`sp-u2.sp1`, `neo-epo.bin`). The Universe BIOS must be version 4.0: the
 core loads `uni-bios_4_0.rom` by name, and another version is not supported.
-
-Current MAME `neocd.zip` sets contain `000-lo.lo`, so the CD front/top loaders
-need only that one zip. Older `neocd.zip` sets without `000-lo.lo` also need
-`neocdz.zip` as the second BIOS to supply `000-lo.lo`. CDZ and CD Universe BIOS
-load `000-lo.lo` from their main `neocdz.zip`. All BIOS and game archives must
-be flat (no zip inside a zip).
+MAME `neocd.zip` sets contain `000-lo.lo`, so the CD front/top loaders need
+only that one zip; a second BIOS is only for The Irritating Maze
+(`irrmaze.zip` — `236-bios.sp1`).
 
 Zipped disc images have to be unpacked first. A `.chd` is the most convenient
 CD format: one file and much smaller (`chdman createcd -i game.cue -o game.chd`).
@@ -76,9 +73,8 @@ into memory as a whole.
 1. Choose the game in the **ROM** row. For a CD in `.cue` form, select all its
    files at once (on iOS: tap one file, then *Select All*).
 2. Choose the BIOS zip in the BIOS row, and the system under *Hardware* if
-   needed. The row takes one zip; for the CD front/top loaders a current MAME
-   `neocd.zip` already contains `000-lo.lo`, while older sets also need
-   `neocdz.zip` selected together with it.
+   needed. The row takes one zip; for the CD front/top loaders a MAME
+   `neocd.zip` contains `000-lo.lo`, so one zip is enough.
 3. Press **Start in fullscreen** or **Start windowed**.
 
 Touch controls appear on phones and tablets. Gamepads work out of the box.

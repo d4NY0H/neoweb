@@ -472,8 +472,8 @@ KEEPALIVE int geowasm_load_bios(void *data, size_t size) {
     return geo_bios_load_mem(data, size);
 }
 
-/* Load an auxiliary BIOS zip: neocdz.zip (000-lo.lo for CD front/top
-   loaders) or irrmaze.zip (The Irritating Maze). Returns 1 on success. */
+/* Load an auxiliary BIOS zip: irrmaze.zip (The Irritating Maze, supplies
+   236-bios.sp1). Returns 1 on success. */
 KEEPALIVE int geowasm_load_bios_aux(void *data, size_t size) {
     return geo_bios_load_mem_aux(data, size);
 }

@@ -83,7 +83,7 @@ async function startWindowed() {
   await page.locator('[data-action="start-windowed"]').click();
 }
 
-/** Front/top-loader main zip; current MAME sets include 000-lo.lo. */
+/** Front/top-loader main zip; MAME sets include 000-lo.lo. */
 function makeNeocdZip(
   member = 'front-sp1.bin',
   { withLoTables = true } = {},
@@ -236,7 +236,7 @@ test('a CD disc image switches to a CD system and blocks on the missing BIOS', a
   assert.equal(new URL(page.url()).hash, '');
 });
 
-test('a current MAME neocd.zip with 000-lo.lo is enough for cdf and Start proceeds', async () => {
+test('a MAME neocd.zip with 000-lo.lo is enough for cdf and Start proceeds', async () => {
   await reloadWithoutPlayerRouting();
   await chooseDiscAndWaitForCdSystem();
   await dropFiles(page, '[data-file-row="bios"]', [
@@ -257,7 +257,7 @@ test('a current MAME neocd.zip with 000-lo.lo is enough for cdf and Start procee
   assert.equal(await page.locator('[data-invalid]').count(), 0);
 });
 
-test('a current MAME neocd.zip with 000-lo.lo is enough for cdt and Start proceeds', async () => {
+test('a MAME neocd.zip with 000-lo.lo is enough for cdt and Start proceeds', async () => {
   await reloadWithoutPlayerRouting();
   await chooseDiscAndWaitForCdSystem();
   await page.selectOption('#system-select', 'cdt');
@@ -280,7 +280,7 @@ test('a current MAME neocd.zip with 000-lo.lo is enough for cdt and Start procee
   assert.equal(await page.locator('[data-invalid]').count(), 0);
 });
 
-test('an older neocd.zip without 000-lo.lo still needs a second BIOS and blocks Start', async () => {
+test('defensive fallback: a neocd.zip without 000-lo.lo still needs a second BIOS and blocks Start', async () => {
   await chooseDiscAndWaitForCdSystem();
   await dropFiles(page, '[data-file-row="bios"]', [
     {
@@ -306,7 +306,7 @@ test('an older neocd.zip without 000-lo.lo still needs a second BIOS and blocks 
   );
 });
 
-test('a repacked neocd.zip with wrong-case 000-lo.lo is treated as an old set', async () => {
+test('a repacked neocd.zip with wrong-case 000-lo.lo fails the 000-lo.lo check', async () => {
   await chooseDiscAndWaitForCdSystem();
   await dropFiles(page, '[data-file-row="bios"]', [
     {
@@ -335,7 +335,7 @@ test('a repacked neocd.zip with wrong-case 000-lo.lo is treated as an old set', 
   );
 });
 
-test('older neocd.zip plus neocdz.zip supplying 000-lo.lo still passes and Start proceeds', async () => {
+test('defensive fallback: neocd.zip without 000-lo.lo plus neocdz.zip supplying it still passes and Start proceeds', async () => {
   await reloadWithoutPlayerRouting();
   await chooseDiscAndWaitForCdSystem();
   await dropFiles(page, '[data-file-row="bios"]', [
@@ -361,7 +361,7 @@ test('older neocd.zip plus neocdz.zip supplying 000-lo.lo still passes and Start
   assert.equal(await page.locator('[data-invalid]').count(), 0);
 });
 
-test('a present second BIOS is still shown and validated next to a current neocd.zip', async () => {
+test('a present second BIOS is still shown and validated next to a MAME neocd.zip', async () => {
   await chooseDiscAndWaitForCdSystem();
   await dropFiles(page, '[data-file-row="bios"]', [
     { name: 'neocd.zip', buffer: makeNeocdZip('front-sp1.bin') },

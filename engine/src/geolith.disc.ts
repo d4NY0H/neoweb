@@ -328,10 +328,11 @@ export function normalizeCueSheet(text: string): string {
 /**
  * Member names the core's `geo_bios_load()` expects per CD system.
  *
- * For cdf/cdt the main archive only has to carry the loader ROM: a current
- * MAME `neocd.zip` also contains `000-lo.lo`, while old sets omit it and rely
- * on a second `neocdz.zip` (passed as the aux BIOS). The SDK decides which
- * case applies after this main check.
+ * For cdf/cdt the main archive carries the loader ROM; `decideCdAuxBios()`
+ * checks whether `000-lo.lo` is in the main archive, since the core extracts
+ * it from there when present and from the auxiliary archive only when a
+ * second BIOS is supplied. Correct MAME `neocd.zip` and `neocdz.zip` sets
+ * include `000-lo.lo`, so a correct CD BIOS needs no second archive.
  */
 const CD_BIOS_MEMBERS: Record<string, string[]> = {
   cdf: ['front-sp1.bin'],
@@ -366,12 +367,13 @@ export function biosZipHasMember(zip: Uint8Array, member: string): boolean {
 }
 
 /**
- * Whether a cdf/cdt session needs the auxiliary neocdz.zip, decided from the
- * normalized main archive and whether `assets.bios2` was supplied. A current
- * MAME neocd.zip already carries `000-lo.lo` (exact basename) and needs no
- * aux; older sets without it require a second neocdz.zip. When bios2 is
- * supplied it is still validated and loaded as aux, even if main has l0.
- * Other systems are not handled here and report no aux load.
+ * Whether a cdf/cdt session needs the auxiliary BIOS load, decided from the
+ * normalized main archive and whether `assets.bios2` was supplied. Correct
+ * MAME neocd.zip sets include `000-lo.lo` (exact basename), so no auxiliary
+ * archive is needed. A main archive missing it is rejected unless bios2
+ * supplies `000-lo.lo`; when bios2 is supplied it is still validated and
+ * loaded as aux, even if main has l0. Other systems are not handled here and
+ * report no aux load.
  */
 export type CdAuxBiosDecision =
   | { ok: true; loadAux: boolean }
@@ -390,7 +392,7 @@ export function decideCdAuxBios(
   return {
     ok: false,
     message:
-      'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a current MAME neocd.zip that includes 000-lo.lo)',
+      'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a MAME neocd.zip that includes 000-lo.lo)',
   };
 }
 

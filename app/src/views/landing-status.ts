@@ -66,8 +66,8 @@ export interface BiosStatusInput {
   note: string | null;
   startAttempt: boolean;
   /**
-   * cdf/cdt only need a second neocdz.zip when the main neocd.zip lacks
-   * 000-lo.lo; current MAME main archives are complete on their own.
+   * Defensive fallback: cdf/cdt only need a second neocdz.zip when the main
+   * neocd.zip lacks 000-lo.lo; MAME main archives include it on their own.
    */
   needsSecondBios: boolean;
 }

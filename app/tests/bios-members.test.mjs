@@ -162,7 +162,7 @@ test('000-lo.lo cross-check: landing predicate agrees with engine exact-case hel
     assert.equal(biosHasLoTables(names), fixture.expected);
     assert.equal(biosZipHasMember(zip, '000-lo.lo'), fixture.expected);
     // The main archive itself is valid for cdf either way; the decision is
-    // whether a second neocdz.zip is needed.
+    // whether the defensive auxiliary neocdz.zip fallback is needed.
     await normalizeBiosZip(zip, 'cdf', 'main');
     const decision = decideCdAuxBios('cdf', zip, false);
     assert.equal(decision.ok, fixture.expected);

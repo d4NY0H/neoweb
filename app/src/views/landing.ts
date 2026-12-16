@@ -23,9 +23,6 @@ import {
 } from '../assets';
 import {
   CORE_OPTION_LABELS,
-  coreSwitchDisabled,
-  effectiveCoreOptions,
-  isCdOptionAvailable,
   writeCoreOptions,
   type CoreOptions,
 } from '../core-options';
@@ -93,7 +90,7 @@ interface BiosPickResult {
 
 const SLOT_HINTS: Readonly<Record<RowSlot, string>> = {
   rom: '.neo cartridge. CD: select the .cue and all its tracks (bin, img, iso, wav, flac) together, or one .chd',
-  bios: 'MAME-format BIOS zip for the selected system. cdf/cdt: current neocd.zip with 000-lo.lo is enough; older sets also need neocdz.zip',
+  bios: 'MAME-format BIOS zip for the selected system. cdf/cdt: neocd.zip with 000-lo.lo is enough',
 };
 
 const SLOT_ACCEPT: Readonly<Record<RowSlot, string>> = {
@@ -249,47 +246,46 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
             Gamepads with a standard mapping are polled automatically.
           </p>
         </section>
+        <details class="core-options" data-core-options>
+          <summary class="core-options-summary">${escapeHtml(CORE_OPTION_LABELS.title)}</summary>
+          <div class="core-options-body">
+            <section class="core-options-group" data-core-group="cd" aria-labelledby="core-options-cd-heading">
+              <h2 class="field-label core-options-heading" id="core-options-cd-heading">${escapeHtml(CORE_OPTION_LABELS.cdGroup)}</h2>
+              <div class="core-options-row">
+                <button
+                  type="button"
+                  class="nw-switch core-switch"
+                  role="switch"
+                  aria-checked="false"
+                  aria-describedby="core-options-cd-fast-note"
+                  data-core-switch="cdSkipLoading"
+                >
+                  <span>${escapeHtml(CORE_OPTION_LABELS.cdSkipLoading)}</span>
+                  <span class="nw-switch__track" aria-hidden="true"></span>
+                </button>
+                <p class="core-options-note" id="core-options-cd-fast-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
+              </div>
+            </section>
+            <section class="core-options-group" data-core-group="hacks" aria-labelledby="core-options-hacks-heading">
+              <h2 class="field-label core-options-heading" id="core-options-hacks-heading">${escapeHtml(CORE_OPTION_LABELS.hacksGroup)}</h2>
+              <div class="core-options-row">
+                <button
+                  type="button"
+                  class="nw-switch core-switch"
+                  role="switch"
+                  aria-checked="false"
+                  aria-describedby="core-options-overclock-note"
+                  data-core-switch="overclock"
+                >
+                  <span>${escapeHtml(CORE_OPTION_LABELS.overclock)}</span>
+                  <span class="nw-switch__track" aria-hidden="true"></span>
+                </button>
+                <p class="core-options-note" id="core-options-overclock-note">${escapeHtml(CORE_OPTION_LABELS.overclockNote)}</p>
+              </div>
+            </section>
+          </div>
+        </details>
       </div>
-
-      <details class="core-options" data-core-options>
-        <summary class="core-options-summary">${escapeHtml(CORE_OPTION_LABELS.title)}</summary>
-        <div class="core-options-body">
-          <section class="core-options-group" data-core-group="cd" aria-labelledby="core-options-cd-heading">
-            <h2 class="core-options-heading" id="core-options-cd-heading">${escapeHtml(CORE_OPTION_LABELS.cdGroup)}</h2>
-            <div class="core-options-row">
-              <button
-                type="button"
-                class="nw-switch core-switch"
-                role="switch"
-                aria-checked="false"
-                aria-describedby="core-options-cd-fast-note"
-                data-core-switch="cdSkipLoading"
-              >
-                <span>${escapeHtml(CORE_OPTION_LABELS.cdSkipLoading)}</span>
-                <span class="nw-switch__track" aria-hidden="true"></span>
-              </button>
-              <p class="core-options-note" id="core-options-cd-fast-note">${escapeHtml(CORE_OPTION_LABELS.cdSkipLoadingNote)}</p>
-            </div>
-          </section>
-          <section class="core-options-group" data-core-group="hacks" aria-labelledby="core-options-hacks-heading">
-            <h2 class="core-options-heading" id="core-options-hacks-heading">${escapeHtml(CORE_OPTION_LABELS.hacksGroup)}</h2>
-            <div class="core-options-row">
-              <button
-                type="button"
-                class="nw-switch core-switch"
-                role="switch"
-                aria-checked="false"
-                aria-describedby="core-options-overclock-note"
-                data-core-switch="overclock"
-              >
-                <span>${escapeHtml(CORE_OPTION_LABELS.overclock)}</span>
-                <span class="nw-switch__track" aria-hidden="true"></span>
-              </button>
-              <p class="core-options-note" id="core-options-overclock-note">${escapeHtml(CORE_OPTION_LABELS.overclockNote)}</p>
-            </div>
-          </section>
-        </div>
-      </details>
     </section>
   `;
 
@@ -306,7 +302,6 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   const biosDetails = query<HTMLDetailsElement>('[data-bios-details]');
   const biosDetailsBody = query<HTMLElement>('[data-bios-details-body]');
   const coreOptionsDetails = query<HTMLDetailsElement>('[data-core-options]');
-  const coreOptionsCdGroup = query<HTMLElement>('[data-core-group="cd"]');
   coreOptionsDetails.open = false;
   const coreSwitches: Record<keyof CoreOptions, HTMLButtonElement> = {
     cdSkipLoading: query<HTMLButtonElement>(
@@ -392,12 +387,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   updateSystemUi();
 
   function updateCoreOptionsUi(): void {
-    const effective = effectiveCoreOptions(state.coreOptions, state.system);
-    coreOptionsCdGroup.hidden = !isCdOptionAvailable(state.system);
     for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
       const control = coreSwitches[key];
-      control.disabled = coreSwitchDisabled(key, state.system);
-      const checked = String(effective[key]);
+      const checked = String(state.coreOptions[key] === true);
       if (control.getAttribute('aria-checked') !== checked) {
         control.setAttribute('aria-checked', checked);
       }
@@ -454,9 +446,9 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   }
 
   /**
-   * True when a cdf/cdt selection still needs a second neocdz.zip for
-   * 000-lo.lo. Empty/no-main keeps the old conservative answer; a main zip is
-   * complete once its member list is known to contain 000-lo.lo.
+   * Defensive fallback: true when a cdf/cdt main still lacks 000-lo.lo. An
+   * empty/no-main keeps the conservative answer; a main zip is complete once
+   * its member list is known to contain 000-lo.lo.
    */
   function needsSecondBios(): boolean {
     if (state.system !== 'cdf' && state.system !== 'cdt') return false;
@@ -1020,7 +1012,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
               if (names.some((n) => /\.(cue|iso|chd)$/.test(n))) {
                 message =
                   `“${file.name}” is the disc image, not an auxiliary BIOS. ` +
-                  'For cdf/cdt select neocdz.zip together with neocd.zip only when neocd.zip lacks 000-lo.lo (current MAME neocd.zip contains it).';
+                  'For cdf/cdt choose neocd.zip with 000-lo.lo as the single BIOS zip.';
               }
             } catch {
               // not a readable zip: keep the engine message
@@ -1289,8 +1281,6 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
     coreSwitches[key].addEventListener('click', () => {
-      const control = coreSwitches[key];
-      if (control.disabled) return;
       state.coreOptions[key] = !state.coreOptions[key];
       updateCoreOptionsUi();
       writeCoreOptions(state.coreOptions);
