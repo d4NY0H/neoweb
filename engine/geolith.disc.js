@@ -287,10 +287,11 @@ export function normalizeCueSheet(text) {
 /**
  * Member names the core's `geo_bios_load()` expects per CD system.
  *
- * For cdf/cdt the main archive only has to carry the loader ROM: a current
- * MAME `neocd.zip` also contains `000-lo.lo`, while old sets omit it and rely
- * on a second `neocdz.zip` (passed as the aux BIOS). The SDK decides which
- * case applies after this main check.
+ * For cdf/cdt the main archive carries the loader ROM; `decideCdAuxBios()`
+ * checks whether `000-lo.lo` is in the main archive, since the core extracts
+ * it from there when present and from the auxiliary archive only when a
+ * second BIOS is supplied. Correct MAME `neocd.zip` and `neocdz.zip` sets
+ * include `000-lo.lo`, so a correct CD BIOS needs no second archive.
  */
 const CD_BIOS_MEMBERS = {
     cdf: ['front-sp1.bin'],
@@ -331,7 +332,7 @@ export function decideCdAuxBios(system, mainZip, hasBios2) {
     }
     return {
         ok: false,
-        message: 'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a current MAME neocd.zip that includes 000-lo.lo)',
+        message: 'geolith: the CD front/top loaders need 000-lo.lo — the main neocd.zip does not contain it; pass assets.bios2 = neocdz.zip (or use a MAME neocd.zip that includes 000-lo.lo)',
     };
 }
 /**

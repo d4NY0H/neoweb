@@ -611,9 +611,9 @@ export async function load(config) {
     if (isCd) {
         biosBytes = await normalizeBiosZip(biosBytes, opts.system, 'main');
         if (opts.system === 'cdf' || opts.system === 'cdt') {
-            // A current MAME neocd.zip already contains 000-lo.lo, which the core's
-            // main BIOS loader extracts. Old sets omit it and need a second
-            // neocdz.zip as the aux BIOS to supply it.
+            // Correct MAME neocd.zip sets include 000-lo.lo, which the core's main
+            // BIOS loader extracts. A main archive missing it is rejected unless a
+            // supplied second BIOS provides it through the aux load path.
             const plan = decideCdAuxBios(opts.system, biosBytes, !!bios2Bytes);
             if (!plan.ok)
                 throw new Error(plan.message);
@@ -784,9 +784,9 @@ export async function load(config) {
     }
     let neoFlags = 0;
     if (isCd) {
-        // CD front/top loaders use the auxiliary neocdz.zip when one was supplied
-        // (old MAME sets whose neocd.zip lacks 000-lo.lo, or an explicit second
-        // BIOS); a current neocd.zip already supplies 000-lo.lo through main.
+        // CD front/top loaders load 000-lo.lo through the auxiliary path when a
+        // second BIOS was supplied; correct neocd.zip sets already include it, so
+        // normally the main archive supplies it.
         if (bios2Bytes && (opts.system === 'cdf' || opts.system === 'cdt')) {
             const auxPtr = heapAlloc(mod, bios2Bytes);
             const auxOk = mod._geowasm_load_bios_aux(auxPtr, bios2Bytes.length);

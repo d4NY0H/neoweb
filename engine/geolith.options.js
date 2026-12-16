@@ -56,7 +56,7 @@ export const GEOLITH_OPTIONS_SCHEMA = {
             type: 'string',
             enum: ['aes', 'mvs', 'uni', 'cdf', 'cdt', 'cdz', 'cdu'],
             default: 'uni',
-            description: 'Hardware to emulate: aes (console, aes.zip), mvs (arcade, neogeo.zip), uni (Universe BIOS, neogeo.zip), or the experimental CD systems cdf/cdt (neocd.zip; a current MAME set includes 000-lo.lo, older sets also need neocdz.zip) and cdz/cdu (neocdz.zip). Unset, the cartridge systems are inferred from the BIOS zip.',
+            description: 'Hardware to emulate: aes (console, aes.zip), mvs (arcade, neogeo.zip), uni (Universe BIOS, neogeo.zip), or the experimental CD systems cdf/cdt (neocd.zip; correct MAME sets include 000-lo.lo, no second BIOS needed) and cdz/cdu (neocdz.zip). Unset, the cartridge systems are inferred from the BIOS zip.',
         },
         region: {
             type: 'string',
