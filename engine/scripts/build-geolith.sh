@@ -16,7 +16,6 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${PROJECT_DIR}/.tmp/geolith-build"
 SRC_DIR="${BUILD_DIR}/geolith"
 OUT_DIR="${PROJECT_DIR}/dist/geolith"
-PATCH_DIR="${PROJECT_DIR}/scripts/patches"
 
 GEOLITH_REPO="${GEOLITH_REPO:-https://gitlab.com/jgemu/geolith.git}"
 # Geolith 0.5.1 (2026-11-28): CD asset ingestion + geo_vfs layer
@@ -85,33 +84,11 @@ if [ ! -d "${SRC_DIR}/.git" ]; then
     git clone "${GEOLITH_REPO}" "${SRC_DIR}"
 fi
 git -C "${SRC_DIR}" fetch --quiet origin "${GEOLITH_REF}" || true
-# Force the checkout to the exact pinned tree every build: local patch edits
-# and stray changes are discarded, so applying our patch below is idempotent
-# and a re-build always compiles the same sources.
+# Force the checkout to the exact pinned tree every build: local edits to
+# tracked files and stray changes are discarded, so each rebuild compiles the
+# same unmodified upstream sources.
 git -C "${SRC_DIR}" checkout --quiet --force --detach "${GEOLITH_REF}"
 git -C "${SRC_DIR}" reset --hard --quiet "${GEOLITH_REF}"
-
-# --- Core patches -----------------------------------------------------------
-# Applied after the pinned checkout and before compiling. `reset --hard`
-# above restores upstream context first, so each patch must apply cleanly to
-# the pinned release; a missing directory or context mismatch fails loudly.
-if [ ! -d "${PATCH_DIR}" ]; then
-    echo "error: missing core patch directory: ${PATCH_DIR}" >&2
-    exit 1
-fi
-PATCHES=( "${PATCH_DIR}"/*.patch )
-if [ ! -e "${PATCHES[0]}" ]; then
-    echo "error: no core patches found in ${PATCH_DIR}" >&2
-    exit 1
-fi
-for patch in "${PATCHES[@]}"; do
-    echo "Applying core patch $(basename "${patch}")..."
-    if ! git -C "${SRC_DIR}" apply --check "${patch}"; then
-        echo "error: core patch $(basename "${patch}") does not apply to Geolith ${GEOLITH_VERSION} (${GEOLITH_REF}); update the patch for the new upstream context." >&2
-        exit 1
-    fi
-    git -C "${SRC_DIR}" apply --whitespace=nowarn "${patch}"
-done
 
 if [ ! -d "${CHDR_DIR}/.git" ]; then
     echo "Cloning libchdr..."

@@ -65,7 +65,7 @@ export interface GeolithOptions {
   region?: GeolithRegion;
   /** The app polls gamepads itself (menu combo + worker mode). */
   gamepads?: boolean;
-  /** CD only, experimental: fast-forward in-game loading screens with visible progress (may also trigger on streamed data). */
+  /** CD only, experimental: fast-forward CD loading screens with visible progress (may also fast-forward CD data reads during play). */
   cdSkipLoading?: boolean;
   /** Hack: disable the 68K clock divider (all systems). */
   overclock?: boolean;

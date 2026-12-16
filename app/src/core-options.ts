@@ -31,7 +31,7 @@ export const CORE_OPTION_LABELS = {
   hacksGroup: 'Hacks',
   cdSkipLoading: 'Fast CD loading (experimental)',
   cdSkipLoadingNote:
-    'Fast-forwards in-game CD loading screens once the game has started, with loading progress still visible at high speed. Experimental: may also trigger on streamed data during play.',
+    'Fast-forwards CD loading screens with loading progress still visible at high speed. Experimental: may also fast-forward CD data reads during play.',
   overclock: 'Overclock (hack)',
   overclockNote:
     'Hack: disables the 68K clock divider. Timing changes and some games may run too fast or glitch.',

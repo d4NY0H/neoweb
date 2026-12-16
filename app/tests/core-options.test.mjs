@@ -212,17 +212,21 @@ test('coreSwitchDisabled disables only fast CD loading off CD and keeps overcloc
   }
 });
 
-test('labels pin the user-facing strings and explain experimental, streamed data and hacks', () => {
+test('labels pin the user-facing strings and explain experimental, data reads and hacks', () => {
   assert.equal(CORE_OPTION_LABELS.title, 'Core options');
   assert.equal(CORE_OPTION_LABELS.cdGroup, 'CD');
   assert.equal(CORE_OPTION_LABELS.hacksGroup, 'Hacks');
   assert.equal(CORE_OPTION_LABELS.cdSkipLoading, 'Fast CD loading (experimental)');
   assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /fast-forward/i);
-  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /in-game CD loading screens/i);
-  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /once the game has started/i);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /CD loading screens/i);
   assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /progress still visible/i);
-  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /streamed data/);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /experimental/i);
+  assert.match(CORE_OPTION_LABELS.cdSkipLoadingNote, /CD data reads during play/i);
   assert.doesNotMatch(CORE_OPTION_LABELS.cdSkipLoadingNote, /\bskip\b/i);
+  assert.doesNotMatch(
+    CORE_OPTION_LABELS.cdSkipLoadingNote,
+    /once the game has started|streamed data|FMV/i,
+  );
   assert.match(CORE_OPTION_LABELS.overclock, /hack/i);
   assert.match(CORE_OPTION_LABELS.overclockNote, /timing/i);
   assert.equal('cdSpeedHack' in CORE_OPTION_LABELS, false);
@@ -241,5 +245,9 @@ test('engine options schema and defaults include the remaining core options and 
   assert.equal('cdSpeedHack' in DEFAULT_GEOLITH_OPTIONS, false);
   assert.match(properties.overclock.description, /hack/i);
   assert.match(properties.cdSkipLoading.description, /experimental/i);
-  assert.match(properties.cdSkipLoading.description, /streamed data/i);
+  assert.match(properties.cdSkipLoading.description, /CD data reads during play/i);
+  assert.doesNotMatch(
+    properties.cdSkipLoading.description,
+    /once the game has started|streamed data|FMV/i,
+  );
 });

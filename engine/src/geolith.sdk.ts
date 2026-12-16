@@ -14,10 +14,7 @@ import {
   type EmscriptenFS,
 } from './geolith.disc.js';
 import {
-  CD_SKIP_CALM_FRAMES,
-  CD_SKIP_COOLDOWN_FRAMES,
   CD_SKIP_IDLE_FRAMES,
-  CD_SKIP_MAX_FRAMES,
   CD_SKIP_SLICE_MS,
   noteCdSkipNormalFrame,
 } from './geolith.cdskip.js';
@@ -59,7 +56,6 @@ type GeolithModule = {
   _geowasm_disc_open_vfs(cuepath: number): number;
   _geowasm_cd_sector_decoded(): number;
   _geowasm_cd_clear_sector_decoded(): void;
-  _geowasm_cd_game_started(): number;
   _geowasm_vfs_install(): void;
   _geowasm_vfs_uninstall(): void;
   _geowasm_reset(hard: number): void;
@@ -1458,12 +1454,11 @@ export async function load(
   let stalled = false;
 
   // ---------------------------------------------- CD loading fast-forward
-  // Fast-forward in-game CD loading in unthrottled task-sized slices. The
-  // trigger is gated on the core's game-start signal (`geowasm_cd_game_started`):
-  // 0 while BIOS boot/CD-player vectors point into BIOS ROM, 1 once the game
-  // has launched and its own vector table is active in Program RAM. With a
-  // game started, a decoded CD data sector starts fast-forward immediately
-  // (no warm-up streak); BIOS and CD-player reads can never trigger it.
+  // Fast-forward CD loading and CD data reads in unthrottled task-sized
+  // slices. There is no CD-player-vs-game distinction: any decoded CD data
+  // sector starts fast-forward immediately on the next displayed slot (no
+  // warm-up, cooldown or budget). Fast-forward keeps running through load
+  // bursts and ends after 30 consecutive frames with no decoded data sector.
   // Fast-forward renders every emulated frame into vbuf (`skip_render` stays
   // 0, nothing clears or freezes the framebuffer): the 60 Hz display tick
   // presents the latest loading animation/progress frame at high speed while
@@ -1477,13 +1472,7 @@ export async function load(
   // browsers) keeps input/pause/messages serviced and leaves rAF/worker ticks
   // responsive; desktop duty is ~2/3 and a slow phone still runs one frame per
   // slice (~70% duty). The 30-frame idle threshold bridges the measured
-  // 20-frame sector gap during a real CD load (tumblepop). A rolling
-  // 3600-skipped-frame budget per loading session bounds repeated
-  // streamed-data skips that each finish normally: the budget resets only
-  // after 600 calm normal displayed frames (~10 s at 60 Hz), and exhaustion
-  // enters the 300-frame cooldown instead of starting another skip. Cooldowns
-  // decrement on normal frames; a normal load completion has no cooldown so
-  // it can resume fast-forward after a gap without a 5 s stall.
+  // 20-frame sector gap during a real CD load (tumblepop).
   //
   // Fast-forward emits no engine events (no badge); state is exposed through
   // `getLatencyStats().cdSkip` for diagnostics. Pausing only suspends the
@@ -1493,10 +1482,7 @@ export async function load(
     active: false,
     idle: 0,
     frames: 0,
-    cooldown: 0,
     aborted: false,
-    skippedFrames: 0,
-    calmFrames: 0,
   };
 
   let skipPumpTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1504,16 +1490,14 @@ export async function load(
 
   const resetCdSkip = (): void => {
     if (!cdSkipAvailable) return;
+    const wasActive = cdSkip.active;
     // Clear skip_render unconditionally: the core does not serialize it, but
     // an active in-memory JS fast-forward may have left the flag set.
     mod._geowasm_skip_render(0);
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
-    cdSkip.cooldown = 0;
-    cdSkip.aborted = false;
-    cdSkip.skippedFrames = 0;
-    cdSkip.calmFrames = 0;
+    cdSkip.aborted = wasActive;
     mod._geowasm_cd_clear_sector_decoded();
   };
 
@@ -1524,7 +1508,6 @@ export async function load(
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
-    cdSkip.cooldown = aborted ? CD_SKIP_COOLDOWN_FRAMES : 0;
     cdSkip.aborted = aborted;
   };
 
@@ -1549,7 +1532,6 @@ export async function load(
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
-    cdSkip.cooldown = CD_SKIP_COOLDOWN_FRAMES;
     cdSkip.aborted = true;
     const failure = error instanceof Error ? error : new Error(String(error));
     emit({ type: 'error', error: failure });
@@ -1567,13 +1549,8 @@ export async function load(
       mod._geowasm_skip_render(0);
       mod._geowasm_exec();
       cdSkip.frames++;
-      cdSkip.skippedFrames++;
       const decoded = mod._geowasm_cd_sector_decoded() !== 0;
       cdSkip.idle = decoded ? 0 : cdSkip.idle + 1;
-      if (cdSkip.skippedFrames >= CD_SKIP_MAX_FRAMES) {
-        finishCdSkip(true);
-        return;
-      }
       if (cdSkip.idle >= CD_SKIP_IDLE_FRAMES) {
         finishCdSkip(false);
         return;
@@ -1596,33 +1573,19 @@ export async function load(
     }, 0);
   };
 
-  const noteCdSkipCalmFrame = (): void => {
-    cdSkip.calmFrames++;
-    if (cdSkip.calmFrames >= CD_SKIP_CALM_FRAMES) {
-      cdSkip.skippedFrames = 0;
-      cdSkip.calmFrames = 0;
-    }
-  };
-
   // Returns true when this displayed slot was consumed by fast-forwarding.
   const runCdSkipSlot = (): boolean => {
     if (!cdSkipAvailable) return false;
     if (cdSkip.active) return true;
     const decision = noteCdSkipNormalFrame(
-      cdSkip,
       mod._geowasm_cd_sector_decoded() !== 0,
-      mod._geowasm_cd_game_started() !== 0,
     );
-    cdSkip.cooldown = decision.next.cooldown;
-    cdSkip.skippedFrames = decision.next.skippedFrames;
-    cdSkip.aborted = decision.next.aborted;
     if (!decision.start) return false;
     mod._geowasm_skip_render(0);
     cdSkip.active = true;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
     cdSkip.aborted = false;
-    cdSkip.calmFrames = 0;
     scheduleCdSkipPump();
     return true;
   };
@@ -1642,7 +1605,6 @@ export async function load(
         continue;
       }
       if (cdSkipAvailable) {
-        noteCdSkipCalmFrame();
         mod._geowasm_cd_clear_sector_decoded();
       }
       mod._geowasm_skip_render(i < count - 1 ? 1 : 0);
@@ -1893,10 +1855,10 @@ export async function load(
       const ok = mod._geowasm_state_load(ptr);
       mod._free(ptr);
       if (!ok) throw new Error('geolith: failed to load state');
-      // A saved state carries the core's serialized sector_decoded flag and
-      // vector table, and an active in-memory JS fast-forward may still be
-      // running; resetting clears the JS state and decoded flag (and restores
-      // skip_render(0)) so the restored game cannot snap into a stale trigger.
+      // A saved state carries the core's serialized sector_decoded flag, and
+      // an active in-memory JS fast-forward may still be running; resetting
+      // clears the JS state and decoded flag (and restores skip_render(0)) so
+      // the restored game cannot snap into a stale trigger.
       resetCdSkip();
     },
     async screenshot(): Promise<Blob> {

@@ -188,9 +188,11 @@ test('core options block starts collapsed with accessible switches and 44 px tar
   );
   const cdNote = (await page.locator('#core-options-cd-fast-note').textContent()) ?? '';
   assert.match(cdNote, /fast-forward/i);
-  assert.match(cdNote, /once the game has started/i);
+  assert.match(cdNote, /CD loading screens/i);
   assert.match(cdNote, /progress/i);
-  assert.match(cdNote, /streamed data/i);
+  assert.match(cdNote, /experimental/i);
+  assert.match(cdNote, /CD data reads during play/i);
+  assert.doesNotMatch(cdNote, /once the game has started|streamed data|FMV/i);
   assert.equal(
     await switchLocator('cdSkipLoading').getAttribute('aria-describedby'),
     'core-options-cd-fast-note',
