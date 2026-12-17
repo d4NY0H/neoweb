@@ -23,6 +23,7 @@ import {
   noteCdSkipPumpFrame,
 } from './geolith.cdskip.js';
 import { paceAudioClock } from './geolith.pacer.js';
+import { hasDirections, neutralizeOpposites } from './geolith.socd.js';
 import {
   DEFAULT_GEOLITH_OPTIONS,
   GEOLITH_INPUT_MODE_IDS,
@@ -136,7 +137,10 @@ export type GeolithEngineInstance = EngineInstance & {
     audioState: string;
     sampleRate: number;
     framerate: number;
+    /** Port 1 mask last sent to the core (after the opposite-direction filter). */
     p1Mask: number;
+    /** Port 2 mask last sent to the core. */
+    p2Mask: number;
     p1KeyMask: number;
     p1PadMask: number;
     p1VirtualMask: number;
@@ -1554,9 +1558,11 @@ export async function load(
   let sentSysMask = -1;
   let codeToControl = new Map<string, { port: number; bit: number }>();
 
+  const filterOpposites = hasDirections(device);
   const pushInputs = (): void => {
     for (let p = 0; p < 4; p++) {
-      const mask = keyMasks[p] | padMasks[p] | virtMasks[p];
+      const combined = keyMasks[p] | padMasks[p] | virtMasks[p];
+      const mask = filterOpposites ? neutralizeOpposites(combined) : combined;
       if (mask !== sentMasks[p]) {
         sentMasks[p] = mask;
         mod._geowasm_input(p, mask);
@@ -2160,7 +2166,9 @@ export async function load(
         audioState: audioCtx.state,
         sampleRate,
         framerate,
-        p1Mask: keyMasks[0] | padMasks[0] | virtMasks[0],
+        // What the core received last, after the opposite-direction filter.
+        p1Mask: Math.max(sentMasks[0], 0),
+        p2Mask: Math.max(sentMasks[1], 0),
         p1KeyMask: keyMasks[0],
         p1PadMask: padMasks[0],
         p1VirtualMask: virtMasks[0],

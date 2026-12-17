@@ -80,6 +80,7 @@ import {
   createWorkerEngine,
   type WorkerEngine,
 } from '../player/worker-engine';
+import { ScreenWakeLock } from '../player/wake-lock';
 import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import { mountOsd, type OsdHandle } from './osd';
 
@@ -321,6 +322,19 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     },
   );
 
+  const wakeLock = new ScreenWakeLock({
+    // Throws without the API (old browser, insecure context); that is handled.
+    request: async () => navigator.wakeLock.request('screen'),
+    visible: () => document.visibilityState !== 'hidden',
+  });
+
+  /** The screen stays on only while the game is actually running. */
+  function syncWakeLock(): void {
+    wakeLock.update(
+      booted && !paused && !closing && !engineFailed && !audioStalled,
+    );
+  }
+
   // -------------------------------------------------------------- settings
   const storedOsd = readStored(OSD_FORCE_KEY);
   let osdPreference: 'on' | 'off' | null =
@@ -471,12 +485,14 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     // stopping it here used to strand a controller-only player. Menu mode sends
     // no game masks; closePlayer()/the unmount still stop it outright.
     engine.pause();
+    syncWakeLock();
     setStatus('PAUSED');
   }
 
   function markRunning(): void {
     paused = false;
     poller.start();
+    syncWakeLock();
     setStatus('RUNNING');
   }
 
@@ -1159,6 +1175,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   function showEngineFailure(title: string, message: string): void {
     if (disposed || closing) return;
     engineFailed = true;
+    syncWakeLock();
     if (menuOpen) closeMenu('error');
     input.releaseAll();
     setStatus('ERROR');
@@ -1263,6 +1280,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   async function closePlayer(): Promise<void> {
     if (closing) return;
     closing = true;
+    syncWakeLock();
     input.releaseAll();
     poller.stop();
     osd?.destroy();
@@ -1540,6 +1558,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   }
 
   const onVisibilityChange = (): void => {
+    // The browser drops the lock of a hidden page; ask again on return.
+    syncWakeLock();
     if (document.visibilityState === 'hidden') {
       pauseAndFlushForHide();
       return;
@@ -1875,6 +1895,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         positionScanlines();
         poller.start();
         pauseIfStartedHidden();
+        syncWakeLock();
         log('started (worker)');
         return;
       }
@@ -1937,6 +1958,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       positionScanlines();
       poller.start();
       pauseIfStartedHidden();
+      syncWakeLock();
       log('started');
     } catch (error) {
       if (!engine) releasePreUnlockedAudio();
@@ -1944,6 +1966,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[neoweb] engine boot failed', error);
       engineFailed = true;
+      syncWakeLock();
       if (menuOpen) closeMenu('error');
       setStatus('ERROR');
       showErrorOverlay('Could not start the emulator', message);
@@ -1961,6 +1984,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   return () => {
     if (disposed) return;
     disposed = true;
+    wakeLock.dispose();
     // Left through Back/Forward or a hash change: the landing entry below is
     // no longer known to be directly behind the next player.
     state.playerPushedFromLanding = false;

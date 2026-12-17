@@ -7,6 +7,20 @@ numbers are the app release, not the Geolith core version.
 
 Nothing yet.
 
+## [0.4.17] - 2026-12-17
+
+### Added
+
+- The screen stays on while a game is running, also when you only use a
+  gamepad. Pausing, opening the menu or leaving the game lets it turn off
+  again. Browsers without a screen wake lock behave as before.
+
+### Changed
+
+- Holding Left and Right, or Up and Down, at the same time now sends neither
+  direction to the game, for each player and across keyboard, touch controls
+  and gamepad.
+
 ## [0.4.16] - 2026-12-17
 
 ### Changed

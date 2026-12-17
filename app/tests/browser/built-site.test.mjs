@@ -15,6 +15,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import {
+  assertCleanApartFromWatchdog,
   chooseSyntheticCartridge,
   launchChromium,
   newPage,
@@ -129,7 +130,7 @@ test('the built site isolates itself through the service worker and boots a game
 
     assert.deepEqual(failures, [], 'failed requests');
     assert.deepEqual(outside, [], 'requests outside /neoweb/');
-    console_.assertClean();
+    assertCleanApartFromWatchdog(console_);
   } finally {
     await context.close();
   }

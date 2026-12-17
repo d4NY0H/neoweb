@@ -427,3 +427,138 @@ export async function recordEngineMessages(target) {
     };
   });
 }
+
+/**
+ * Install the stub before any app module runs.
+ *
+ * The stub starts `live`, consuming one second of frames per second (960 frames
+ * every 20 ms), which is what a healthy worklet does: the counter advances
+ * regardless of how much data is queued. A test switches it to `dead` to freeze
+ * the consumer. It cannot start dead: the latch arms on a real advance, so a
+ * worklet that never worked is deliberately not detected.
+ *
+ * `liveFromNode` makes only nodes created at or after that index consume, which
+ * proves the recovery ladder's "new node on the same context" rung: rung 1
+ * (resume) cannot succeed, the new node can.
+ */
+export async function installAudioStub(page) {
+  await page.addInitScript(() => {
+    const state = {
+      mode: 'live',
+      liveFromNode: 0,
+      nodes: 0,
+      /** Forced rate for contexts created from now on (sample-rate test). */
+      replacementSampleRate: 0,
+      /** Stands in for document.visibilityState (hidden-inert test). */
+      visibility: 'visible',
+      /** Makes AudioContext.resume() never settle (bounded-ladder test). */
+      hangResume: false,
+    };
+    window.__audioStub = state;
+
+    const NativeAudioContext = window.AudioContext;
+    function PatchedAudioContext(options) {
+      const context = new NativeAudioContext(options);
+      if (state.replacementSampleRate > 0) {
+        Object.defineProperty(context, 'sampleRate', {
+          get: () => state.replacementSampleRate,
+        });
+      }
+      return context;
+    }
+    PatchedAudioContext.prototype = NativeAudioContext.prototype;
+    const nativeResume = NativeAudioContext.prototype.resume;
+    NativeAudioContext.prototype.resume = function (...args) {
+      if (state.hangResume) return new Promise(() => {});
+      return nativeResume.apply(this, args);
+    };
+    Object.defineProperty(window, 'AudioContext', {
+      value: PatchedAudioContext,
+      configurable: true,
+      writable: true,
+    });
+    // Shadow the prototype getter: the engine reads it at every watchdog sample.
+    Object.defineProperty(document, 'visibilityState', {
+      get: () => state.visibility,
+      configurable: true,
+    });
+
+    class StubAudioWorkletNode {
+      constructor(context, name, options) {
+        this.context = context;
+        this.name = name;
+        this.port = {
+          onmessage: null,
+          postMessage() {},
+          start() {},
+          close() {},
+        };
+        const sab = options?.processorOptions?.sab;
+        state.nodes += 1;
+        this.index = state.nodes;
+        this.timer = setInterval(() => {
+          if (!sab) return;
+          const live =
+            state.mode === 'live' ||
+            (state.liveFromNode > 0 && this.index >= state.liveFromNode);
+          if (!live) return;
+          // AUDIO_RING layout (ring-layout.ts, pinned by ring-layout.test.mjs):
+          // write 0, read 1, consumed 3.
+          const control = new Int32Array(sab, 0, 4);
+          // One second of audio per second, the way process() advances it.
+          Atomics.store(control, 1, Atomics.load(control, 0));
+          Atomics.add(control, 3, 960);
+        }, 20);
+      }
+
+      connect() {
+        return this;
+      }
+
+      disconnect() {
+        clearInterval(this.timer);
+      }
+    }
+
+    Object.defineProperty(window, 'AudioWorkletNode', {
+      value: StubAudioWorkletNode,
+      configurable: true,
+      writable: true,
+    });
+  });
+}
+
+/** Freeze every ring consumer, the way a dead worklet processor behaves. */
+export async function killAudio(page) {
+  await page.evaluate(() => {
+    const stub = window.__audioStub;
+    stub.mode = 'dead';
+    // A node made live by a previous retry must freeze too.
+    stub.liveFromNode = 0;
+  });
+}
+
+export async function waitForAudioOverlay(page, timeout = 9000) {
+  await page.waitForFunction(
+    () => {
+      const overlay = document.querySelector('[data-overlay]');
+      return overlay?.dataset.state === 'audio' && !overlay.hidden;
+    },
+    undefined,
+    { timeout },
+  );
+}
+
+/**
+ * `assertClean` without the core's "Watchdog reset" line: the synthetic
+ * cartridge never pets the watchdog, so a slow run logs it at error level.
+ */
+export function assertCleanApartFromWatchdog(
+  watcher,
+  context = 'unexpected browser console output',
+) {
+  const problems = watcher.problems.filter(
+    (entry) => entry !== 'error: [geolith:2] Watchdog reset',
+  );
+  assert.deepEqual(problems, [], `${context}:\n- ${problems.join('\n- ')}`);
+}

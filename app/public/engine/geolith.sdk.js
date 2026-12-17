@@ -2,6 +2,7 @@ import { manifest } from './geolith.manifest.js';
 import { decideCdAuxBios, extractDiscZipToFs, newestUniBios, normalizeBiosZip, prepareUniBiosZip, } from './geolith.disc.js';
 import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js';
 import { paceAudioClock } from './geolith.pacer.js';
+import { hasDirections, neutralizeOpposites } from './geolith.socd.js';
 import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js';
 export { manifest };
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
@@ -1157,9 +1158,11 @@ export async function load(config) {
     const sentMasks = [-1, -1, -1, -1];
     let sentSysMask = -1;
     let codeToControl = new Map();
+    const filterOpposites = hasDirections(device);
     const pushInputs = () => {
         for (let p = 0; p < 4; p++) {
-            const mask = keyMasks[p] | padMasks[p] | virtMasks[p];
+            const combined = keyMasks[p] | padMasks[p] | virtMasks[p];
+            const mask = filterOpposites ? neutralizeOpposites(combined) : combined;
             if (mask !== sentMasks[p]) {
                 sentMasks[p] = mask;
                 mod._geowasm_input(p, mask);
@@ -1778,7 +1781,9 @@ export async function load(config) {
                 audioState: audioCtx.state,
                 sampleRate,
                 framerate,
-                p1Mask: keyMasks[0] | padMasks[0] | virtMasks[0],
+                // What the core received last, after the opposite-direction filter.
+                p1Mask: Math.max(sentMasks[0], 0),
+                p2Mask: Math.max(sentMasks[1], 0),
                 p1KeyMask: keyMasks[0],
                 p1PadMask: padMasks[0],
                 p1VirtualMask: virtMasks[0],

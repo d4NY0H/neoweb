@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.16**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.17**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -86,6 +86,7 @@ into memory as a whole.
 3. Press **Start in fullscreen** or **Start windowed**.
 
 Touch controls appear on phones and tablets. Gamepads work out of the box.
+While a game runs, the screen stays on in browsers that support a wake lock.
 
 | | Player 1 | Player 2 |
 |---|---|---|
@@ -94,6 +95,9 @@ Touch controls appear on phones and tablets. Gamepads work out of the box.
 | Start | 1 | 2 |
 | Select | 3 | 4 |
 | Coin | 5 | 6 |
+
+Like an arcade stick, holding Left and Right (or Up and Down) at the same time
+counts as neither, also when the two come from different inputs.
 
 Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
 fullscreen, `` ` `` shows or hides the touch controls. With the touch controls

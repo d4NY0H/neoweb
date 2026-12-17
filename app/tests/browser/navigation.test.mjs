@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import {
+  assertCleanApartFromWatchdog,
   baseUrl,
   bootSyntheticCartridge,
   chooseSyntheticCartridge,
@@ -110,7 +111,7 @@ for (const [label, search] of [['worker engine', ''], ['?engine=main', '?engine=
     await page.goBack();
     assert.equal(page.url(), 'about:blank');
 
-    watcher.assertClean('history navigation logged a problem');
+    assertCleanApartFromWatchdog(watcher, 'history navigation logged a problem');
   });
 }
 
@@ -128,7 +129,7 @@ test('Back from a running game returns to the library, Forward does not boot a d
   const forward = await snapshot();
   assert.equal(forward.view, 'landing');
   assert.equal(forward.title, LANDING_TITLE);
-  watcher.assertClean('Back/Forward logged a problem');
+  assertCleanApartFromWatchdog(watcher, 'Back/Forward logged a problem');
 });
 
 test('opening #/play directly shows the library, not a "No ROM selected" error', async () => {
@@ -138,7 +139,7 @@ test('opening #/play directly shows the library, not a "No ROM selected" error',
   const state = await snapshot();
   assert.equal(state.view, 'landing');
   assert.equal(state.hash, '#/');
-  watcher.assertClean('a direct #/play load logged a problem');
+  assertCleanApartFromWatchdog(watcher, 'a direct #/play load logged a problem');
 });
 
 test('Esc in webkit fullscreen leaves the menu closed', async () => {
