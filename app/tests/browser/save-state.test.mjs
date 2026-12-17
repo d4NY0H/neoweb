@@ -1224,3 +1224,56 @@ test('with saves under both Universe BIOS keys the newer one loads', async () =>
   // Reading never deletes: both records are still there.
   assert.equal((await readMetas()).length, 2);
 });
+
+test('a damaged state is refused and kept; a record without a hash loads', async () => {
+  await page.goto(`${baseUrl}/`);
+  await chooseSyntheticCartridge();
+  await bootToPlayer();
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const [record] = await readRecords();
+
+  // Flip one byte: same length, so only the stored hash can notice.
+  const flipByte = () =>
+    page.evaluate(async (fingerprint) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('neoweb-states');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction('states', 'readwrite');
+          const store = transaction.objectStore('states');
+          const get = store.get(fingerprint);
+          get.onsuccess = () => {
+            const stored = get.result;
+            stored.bytes[stored.bytes.length - 1] ^= 1;
+            store.put(stored);
+          };
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    }, record.fingerprint);
+
+  await flipByte();
+  await waitForToastHidden();
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('This save state is damaged and cannot be loaded. It was kept');
+  assert.equal(await status(), 'RUNNING');
+  assert.equal((await readRecords()).length, 1, 'the damaged record is kept');
+
+  // A record from before the hash existed loads without the check.
+  await rewriteField(record.fingerprint, 'bytesHash', undefined);
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.equal(await status(), 'RUNNING');
+});

@@ -13,6 +13,7 @@ import {
   newestUniBios,
   normalizeBiosZip,
   prepareUniBiosZip,
+  readZipEntries,
   type EmscriptenFS,
   type UniBiosVersion,
 } from './geolith.disc.js';
@@ -489,7 +490,11 @@ function raceWorkletModuleLoad(load: Promise<unknown>): Promise<void> {
 /** True in a dedicated worker (no DOM); the SDK then uses ES module import. */
 const isWorkerScope = typeof document === 'undefined';
 
-/** requestAnimationFrame equivalent; workers use a 4 ms timer loop. */
+/**
+ * requestAnimationFrame where the host has it, which includes dedicated workers
+ * in current browsers (checked in Chromium: one callback per display frame).
+ * The 4 ms timer is only the fallback for hosts without it.
+ */
 const hostRaf = (callback: (now: number) => void): number => {
   if (typeof requestAnimationFrame === 'function') {
     return requestAnimationFrame(callback);
@@ -593,38 +598,20 @@ function toUint8(x: AssetData | undefined | unknown): Uint8Array | null {
 }
 
 /**
- * Read the member names out of a zip's central directory. Names are all that
- * is needed to tell one MAME BIOS set from another, so nothing is inflated
- * here — the core's miniz still does the real extraction.
+ * Member names of a zip, lower-cased and without directories, as the app's
+ * BIOS router and the core's lookup see them. Nothing is inflated; an
+ * unreadable archive lists no names.
  */
 function listZipNames(zip: Uint8Array): Set<string> {
-  const names = new Set<string>();
-  if (zip.length < 22) return names;
-  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-
-  // The end-of-central-directory record trails a comment of up to 64 KiB.
-  let eocd = -1;
-  const limit = Math.max(0, zip.length - 22 - 0xffff);
-  for (let i = zip.length - 22; i >= limit; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
+  try {
+    return new Set(
+      readZipEntries(zip).map((entry) =>
+        entry.name.slice(entry.name.lastIndexOf('/') + 1).toLowerCase(),
+      ),
+    );
+  } catch {
+    return new Set();
   }
-  if (eocd < 0) return names;
-
-  const count = dv.getUint16(eocd + 10, true);
-  let off = dv.getUint32(eocd + 16, true);
-  const decoder = new TextDecoder();
-  for (let i = 0; i < count && off + 46 <= zip.length; i++) {
-    if (dv.getUint32(off, true) !== 0x02014b50) break; // central file header
-    const nameLen = dv.getUint16(off + 28, true);
-    const extraLen = dv.getUint16(off + 30, true);
-    const commentLen = dv.getUint16(off + 32, true);
-    names.add(decoder.decode(zip.subarray(off + 46, off + 46 + nameLen)));
-    off += 46 + nameLen + extraLen + commentLen;
-  }
-  return names;
 }
 
 /**
@@ -948,19 +935,40 @@ function createWebglPresenter(
   };
 }
 
+type GeolithLoadConfig = EngineConfig & {
+  vfs?: GeolithVfsDisc;
+  presentFrame?: GeolithFrameSink;
+  /** Present path hint; the host passes it from `?renderer=` (A/B runs). */
+  renderer?: GeolithRenderer;
+  /**
+   * Context the host created synchronously inside a user gesture (Safari
+   * suspends contexts created after an `await`). The engine takes ownership
+   * and closes it on `destroy()`; a failed `load()` leaves it open for the
+   * host. Falls back to a fresh context, which the engine closes either way.
+   */
+  audioContext?: AudioContext | null;
+};
+
 export async function load(
-  config: EngineConfig & {
-    vfs?: GeolithVfsDisc;
-    presentFrame?: GeolithFrameSink;
-    /** Present path hint; the host passes it from `?renderer=` (A/B runs). */
-    renderer?: GeolithRenderer;
-    /**
-     * Context the host created synchronously inside a user gesture (Safari
-     * suspends contexts created after an `await`). The engine takes ownership
-     * and closes it on `destroy()`. Falls back to a fresh context.
-     */
-    audioContext?: AudioContext | null;
-  },
+  config: GeolithLoadConfig,
+): Promise<GeolithEngineInstance> {
+  // The context this call creates. A failed load leaves no instance to
+  // destroy(), so it is closed here; a host's own context stays the host's.
+  let ownedAudio: AudioContext | null = null;
+  try {
+    return await boot(config, (context) => {
+      ownedAudio = context;
+    });
+  } catch (error) {
+    // Never awaited: close() can wait on a worklet module that never settles.
+    void (ownedAudio as AudioContext | null)?.close().catch(() => {});
+    throw error;
+  }
+}
+
+async function boot(
+  config: GeolithLoadConfig,
+  ownAudioContext: (context: AudioContext) => void,
 ): Promise<GeolithEngineInstance> {
   const { assets, onEvent } = config;
 
@@ -1108,6 +1116,7 @@ export async function load(
     config.audioContext && config.audioContext.state !== 'closed'
       ? config.audioContext
       : new AudioContext();
+  if (audioCtx !== config.audioContext) ownAudioContext(audioCtx);
   const sampleRate = Math.round(audioCtx.sampleRate);
   const framerate =
     opts.system === 'mvs' || opts.system === 'uni' ? FRAMERATE_MVS : FRAMERATE_AES;
@@ -1119,14 +1128,6 @@ export async function load(
     try {
       await raceWorkletModuleLoad(audioCtx.audioWorklet.addModule(workletUrl));
       loadedWorkletContexts.add(audioCtx);
-    } catch (error) {
-      if (error instanceof WorkletModuleTimeoutError) {
-        // close() can wait on the still-pending module, so never await it here.
-        void audioCtx.close().catch(() => {});
-      } else {
-        await audioCtx.close();
-      }
-      throw error;
     } finally {
       URL.revokeObjectURL(workletUrl);
     }

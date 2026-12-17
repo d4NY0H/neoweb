@@ -70,8 +70,10 @@ function clearPseudoFullscreen(): void {
  *
  * If native fullscreen is unavailable, its request is rejected, or it throws,
  * `.pseudo-fullscreen` is applied instead. Rejections are logged, never fatal.
+ * `onRefused` runs only when the API exists but refused the request, typically
+ * for lack of a user gesture; not when the browser has no API at all.
  */
-export function enterFullscreen(element: HTMLElement): void {
+export function enterFullscreen(element: HTMLElement, onRefused?: () => void): void {
   bindDocumentListeners();
 
   const target = element as FullscreenCapableElement;
@@ -97,6 +99,7 @@ export function enterFullscreen(element: HTMLElement): void {
           error,
         );
         applyPseudoFullscreen(element);
+        onRefused?.();
       });
     }
   } catch (error) {
@@ -105,6 +108,7 @@ export function enterFullscreen(element: HTMLElement): void {
       error,
     );
     applyPseudoFullscreen(element);
+    onRefused?.();
   }
 }
 
@@ -144,11 +148,11 @@ export function exitFullscreen(): void {
 }
 
 /** Toggle fullscreen for `element` (native or pseudo). */
-export function toggleFullscreen(element: HTMLElement): void {
+export function toggleFullscreen(element: HTMLElement, onRefused?: () => void): void {
   if (isFullscreen()) {
     exitFullscreen();
   } else {
-    enterFullscreen(element);
+    enterFullscreen(element, onRefused);
   }
 }
 

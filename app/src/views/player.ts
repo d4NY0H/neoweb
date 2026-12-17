@@ -27,6 +27,7 @@ import {
   type GeolithSdkModule,
 } from '../engine-types';
 import {
+  enterFullscreen,
   exitFullscreen,
   isFullscreen,
   nativeFullscreenElement,
@@ -67,6 +68,9 @@ import {
   type SaveStateFile,
   type SaveStateKeys,
   type SaveStateMeta,
+  DAMAGED_STATE_MESSAGE,
+  hashStateBytes,
+  stateBytesIntact,
 } from '../player/save-state';
 import {
   StateStore,
@@ -143,6 +147,9 @@ function writeStored(key: string, value: string): void {
     // storage may be unavailable (private mode); the setting still applies
   }
 }
+
+const GAMEPAD_FULLSCREEN_HINT =
+  'A gamepad cannot switch to full screen. Press F or tap the fullscreen button.';
 
 export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const gameName = saveLabel(state.files.rom?.name ?? '');
@@ -292,6 +299,14 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   let audioEngine: WorkerEngine | null = null;
   /** A recovery attempt is in flight; the overlay/badge actions are disabled. */
   let audioRecoveryBusy = false;
+  /** True while the gamepad's A button is clicking a control. */
+  let gamepadClick = false;
+  /**
+   * The window-filling fallback is active only because a gamepad press was
+   * refused: the next key press or tap asks for real fullscreen instead of
+   * leaving it.
+   */
+  let fullscreenUpgrade = false;
   /** An IndexedDB call is in flight; both state buttons stay disabled. */
   let stateBusy = false;
   /** The current game has a record this core can load. */
@@ -510,9 +525,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     fpsSwitch.setAttribute('aria-checked', String(showFps));
     controlsSwitch.setAttribute('aria-checked', String(osdVisible));
     scanlinesSwitch.setAttribute('aria-checked', String(showScanlines));
-    const fullscreen = isFullscreen();
-    menuFullscreenAction.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
-    menuFullscreenAction.setAttribute('aria-pressed', String(fullscreen));
+    syncFullscreenUi(isFullscreen());
     renderFps();
   }
 
@@ -666,7 +679,13 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       (control) => control === document.activeElement,
     );
     if (focused) {
-      if (!focused.disabled) focused.click();
+      if (focused.disabled) return;
+      gamepadClick = true;
+      try {
+        focused.click();
+      } finally {
+        gamepadClick = false;
+      }
       return;
     }
     const index = nextMenuIndex(
@@ -862,6 +881,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         region: gameRegion(),
         ...(gameUniBios ? { uniBios: gameUniBios } : {}),
         bytes,
+        bytesHash: hashStateBytes(bytes),
       };
       // A save under the current key supersedes one under the legacy key.
       const legacyKey = gameSaveKeys?.legacyKey;
@@ -903,6 +923,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         if (!disposed) showToast(NO_SAVE_HINT);
         return;
       }
+      if (!stateBytesIntact(record)) {
+        if (!disposed) showToast(DAMAGED_STATE_MESSAGE, 8000);
+        return;
+      }
       await engine.loadState(record.bytes);
       if (!disposed) {
         // A state from another Universe BIOS version still loads; say so.
@@ -928,13 +952,33 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
 
   // -------------------------------------------------------------- fullscreen
   function syncFullscreenUi(fullscreen: boolean): void {
-    osd?.setFullscreen(fullscreen);
-    menuFullscreenAction.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
-    menuFullscreenAction.setAttribute('aria-pressed', String(fullscreen));
+    if (!fullscreen) fullscreenUpgrade = false;
+    // While an upgrade is pending, a key press or tap enters real fullscreen,
+    // so the buttons offer that and not an exit.
+    const shown = fullscreen && !fullscreenUpgrade;
+    osd?.setFullscreen(shown);
+    menuFullscreenAction.textContent = shown ? 'Exit fullscreen' : 'Fullscreen';
+    menuFullscreenAction.setAttribute('aria-pressed', String(shown));
   }
 
   function toggleFullscreenForPlayer(): void {
-    toggleFullscreen(document.getElementById('app') ?? playerElement);
+    // Read now: a refusal arrives after the gamepad click has returned.
+    const byGamepad = gamepadClick;
+    const element = document.getElementById('app') ?? playerElement;
+    if (fullscreenUpgrade && !byGamepad) {
+      // Once only: if this is refused too, the fallback returns and the next
+      // press leaves it.
+      fullscreenUpgrade = false;
+      enterFullscreen(element);
+      return;
+    }
+    toggleFullscreen(element, () => {
+      // A gamepad press is no user gesture.
+      if (!byGamepad || disposed) return;
+      fullscreenUpgrade = true;
+      syncFullscreenUi(isFullscreen());
+      showToast(GAMEPAD_FULLSCREEN_HINT, 8000);
+    });
   }
 
   // --------------------------------------------------------------- overlays

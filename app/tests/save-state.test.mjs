@@ -14,12 +14,14 @@ import {
   coreVersionMismatchMessage,
   evictionVictims,
   fingerprint,
+  hashStateBytes,
   isSaveStateMeta,
   isSaveStateRecord,
   loadStateHint,
   pickSaveMeta,
   saveLabel,
   saveStateKeys,
+  stateBytesIntact,
   stateStorageMessage,
   uniBiosNotice,
 } from '../src/player/save-state.ts';
@@ -328,4 +330,20 @@ test('pickSaveMeta: the newer save wins, the current key on a tie', () => {
   assert.equal(pickSaveMeta(current, older), current);
   assert.equal(pickSaveMeta(current, newer), newer);
   assert.equal(pickSaveMeta(current, tie), current);
+});
+
+test('the state hash refuses changed bytes of the same length', () => {
+  const bytes = Uint8Array.from({ length: 1000 }, (_, index) => index & 0xff);
+  const saved = record({ bytes, bytesHash: hashStateBytes(bytes) });
+  assert.equal(stateBytesIntact(saved), true);
+  for (const at of [0, 500, 999]) {
+    const damaged = bytes.slice();
+    damaged[at] ^= 1;
+    assert.equal(stateBytesIntact({ ...saved, bytes: damaged }), false, `byte ${at}`);
+  }
+  assert.equal(stateBytesIntact({ ...saved, bytesHash: 'broken' }), false);
+});
+
+test('a record without a hash loads as before', () => {
+  assert.equal(stateBytesIntact(record()), true);
 });

@@ -83,7 +83,15 @@ export interface SaveStateMeta {
 
 export interface SaveStateRecord extends SaveStateMeta {
   bytes: Uint8Array;
+  /**
+   * `hashStateBytes(bytes)` at save time. Absent on records written before it
+   * existed, which load without the check.
+   */
+  bytesHash?: number;
 }
+
+export const DAMAGED_STATE_MESSAGE =
+  'This save state is damaged and cannot be loaded. It was kept; saving again replaces it.';
 
 export interface SaveStateExpectation {
   /** Core version currently running. */
@@ -129,6 +137,24 @@ export function contentDigest(bytes: Uint8Array): number {
   hash = fnv1a(hash, bytes, tailStart, bytes.length);
   hash ^= bytes.length;
   return Math.imul(hash, 0x01000193) >>> 0;
+}
+
+/**
+ * FNV-1a over all state bytes, to notice a stored state that changed although
+ * its length did not. A damage check, not a protection against tampering.
+ */
+export function hashStateBytes(bytes: Uint8Array): number {
+  return fnv1a(0x811c9dc5, bytes, 0, bytes.length);
+}
+
+/** False only when the record carries a hash its bytes do not match. */
+export function stateBytesIntact(
+  record: Pick<SaveStateRecord, 'bytes' | 'bytesHash'>,
+): boolean {
+  return (
+    record.bytesHash === undefined ||
+    record.bytesHash === hashStateBytes(record.bytes)
+  );
 }
 
 /**

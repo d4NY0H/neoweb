@@ -8,8 +8,9 @@
  * the SDK sources into a single worker script.
  *
  * The SDK itself is environment-aware (dynamic import instead of a DOM script
- * tag, a timer loop instead of rAF, and the virtual clock/audio shims below
- * instead of a real AudioContext).
+ * tag, the virtual clock/audio shims below instead of a real AudioContext). The
+ * frame loop is the worker's own requestAnimationFrame; the SDK falls back to a
+ * 4 ms timer only where that is missing.
  */
 
 import {

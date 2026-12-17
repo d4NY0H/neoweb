@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Geolith (Neo Geo AES/MVS emulator) to WebAssembly with Emscripten.
+# Build Geolith (Neo Geo AES/MVS/CD emulator) to WebAssembly with Emscripten.
 #
 # Unlike FBNeo/BlastEm, Geolith needs no upstream-makefile surgery: the core
 # is pure C11 with vendored deps (miniz, speex resampler) and a pre-generated
@@ -168,7 +168,7 @@ CFLAGS=(
     -Isrc
     -Ideps           # <speex/speex_resampler.h>
     -Ideps/miniz     # <miniz.h>
-    -Ideps/dr        # dr_flac.h (CD audio, unused but compiled)
+    -Ideps/dr        # dr_flac.h (CD audio, used by geo_cue.c)
     -DHAVE_CHDR
     # libchdr: system zlib (Emscripten port) instead of its bundled miniz, so
     # the miniz.c compiled for geolith stays the only mz_* definition. The

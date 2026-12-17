@@ -7,6 +7,20 @@ numbers are the app release, not the Geolith core version.
 
 Nothing yet.
 
+## [0.4.18] - 2026-12-17
+
+### Added
+
+- Choosing Fullscreen with a gamepad, where the browser only allows the
+  window-filling fallback, now shows how to get real full screen: one press of
+  F or one tap on the fullscreen button.
+
+### Fixed
+
+- A quick save that was damaged in browser storage is no longer loaded into the
+  game: Load says so and keeps the save. Saves made before this version load as
+  before.
+
 ## [0.4.17] - 2026-12-17
 
 ### Added

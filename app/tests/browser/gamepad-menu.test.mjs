@@ -77,6 +77,44 @@ function padUp(button) {
   return page.evaluate((index) => window.__pad.release(index), button);
 }
 
+/**
+ * Let the gamepad poller (a rAF loop) see the pad state set just before: wait
+ * at least three animation frames, and `ms` counted from the first of them. Its
+ * callback was registered earlier and runs first in each frame, so a hold timer
+ * it started on that state has run for at least `ms` when this resolves. That
+ * keeps the "nothing happens" checks after it from passing too early.
+ */
+function settle(ms = 0) {
+  return page.evaluate(
+    (ms) =>
+      new Promise((resolve) => {
+        let frames = 0;
+        let start;
+        const step = () => {
+          const now = performance.now();
+          start ??= now;
+          if (++frames >= 3 && now - start >= ms) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    ms,
+  );
+}
+
+/** Press Start and Select between two polls, never one without the other. */
+function pressComboAtOnce(pad) {
+  return page.evaluate((pad) => {
+    if (pad === 'second') {
+      window.__second.buttons[9].pressed = true;
+      window.__second.buttons[4].pressed = true;
+    } else {
+      window.__pad.press(9);
+      window.__pad.press(4);
+    }
+  }, pad);
+}
+
 async function waitForMenuOpen() {
   await page.locator('[data-menu]').waitFor({ state: 'visible' });
   await page.waitForFunction(() => window.__neoweb?.isMenuOpen() === true);
@@ -200,10 +238,10 @@ test('Start+Select opens; D-pad, A and hold-repeat navigate without feeding the 
   // The buttons that opened the menu must be released once; releasing only
   // Select while Start is still held keeps the menu up.
   await padUp(SELECT);
-  await page.waitForTimeout(200);
+  await settle();
   assert.equal(await page.evaluate(() => window.__neoweb.isMenuOpen()), true);
   await padUp(START);
-  await page.waitForTimeout(100);
+  await settle();
 
   // Only menu-mode traffic from here on.
   await clearMessages();
@@ -266,7 +304,7 @@ test('Start+Select opens; D-pad, A and hold-repeat navigate without feeding the 
   assert.equal(await playerStatus(), 'RUNNING');
 
   // The held A must not produce a pressed mask while it stays down.
-  await page.waitForTimeout(300);
+  await settle(300);
   assert.deepEqual(await pressedInputMessages(), []);
 
   // On release the leak latch clears and the game receives the all-zero mask.
@@ -295,15 +333,15 @@ test('B closes at once; Start closes only after the opening gesture is released'
 
   // Release only Start: Select is still held, so the gate stays closed.
   await padUp(START);
-  await page.waitForTimeout(100);
+  await settle();
   await padDown(START);
-  await page.waitForTimeout(200);
+  await settle();
   assert.equal(await page.evaluate(() => window.__neoweb.isMenuOpen()), true);
   await padUp(START);
 
   // Release both: a fresh Start press now closes the menu.
   await padUp(SELECT);
-  await page.waitForTimeout(100);
+  await settle();
   await padDown(START);
   await waitForMenuClosed();
   await padUp(START);
@@ -323,7 +361,7 @@ test('B closes at once; Start closes only after the opening gesture is released'
   await openWithCombo();
   await padDown(B);
   await waitForMenuClosed();
-  await page.waitForTimeout(700);
+  await settle(700);
   assert.equal(await page.evaluate(() => window.__neoweb.isMenuOpen()), false);
   await padUp(B);
   await padUp(SELECT);
@@ -335,19 +373,16 @@ test('closing with Start+Select does not reopen the menu while held', async () =
   await openWithCombo();
   await releaseCombo();
   // Let a poll see both released, so the Start gate arms.
-  await page.waitForTimeout(100);
+  await settle();
 
   // With the gate armed, Start+Select pressed together closes the open menu
   // (Start is the close button). The combo is still held at that moment.
-  await page.evaluate(() => {
-    window.__pad.press(9);
-    window.__pad.press(4);
-  });
+  await pressComboAtOnce('first');
   await waitForMenuClosed();
 
   // The close must latch the held combo: after its 500 ms hold it may not fire
   // the open gesture under the player's fingers.
-  await page.waitForTimeout(700);
+  await settle(700);
   assert.equal(await page.evaluate(() => window.__neoweb.isMenuOpen()), false);
   assert.equal(await page.locator('[data-menu]').isHidden(), true);
 
@@ -423,7 +458,7 @@ test('stick values around the game dead zone do not cycle the focus', async () =
   // the focus at once each time.
   for (const value of [0.45, 0.39, 0.46, 0.38, 0.45, 0.39]) {
     await page.evaluate((axis) => window.__pad.setAxis(1, axis), value);
-    await page.waitForTimeout(80);
+    await settle();
     assert.equal(await focusIndex(), RESUME, `stick ${value} moved the focus`);
   }
 
@@ -614,7 +649,7 @@ test('Start and Select split across two controllers are not the combo', async ()
   await secondButton(SELECT, true);
   // Both bits reach the game: neither pad holds the combo.
   await waitForMasks([0x100, 0x200, 0, 0]);
-  await page.waitForTimeout(800);
+  await settle(800);
   assert.equal(await isMenuOpen(), false);
 });
 
@@ -647,7 +682,7 @@ test('player 2 opens the menu, both controllers drive it, nothing leaks on close
   await secondButton(A, true);
   await waitForMenuClosed();
   await clearMessages();
-  await page.waitForTimeout(300);
+  await settle(300);
   assert.deepEqual(await pressedInputMessages(), []);
   await secondButton(A, false);
   await waitForMasks([0, 0, 0, 0]);
@@ -655,10 +690,11 @@ test('player 2 opens the menu, both controllers drive it, nothing leaks on close
   // Closing with the other pad's combo held does not reopen the menu.
   await openWithCombo();
   await releaseCombo();
-  await secondButton(START, true);
-  await secondButton(SELECT, true);
+  await settle();
+  // Start alone would close the menu and leave a fresh combo behind.
+  await pressComboAtOnce('second');
   await waitForMenuClosed();
-  await page.waitForTimeout(800);
+  await settle(800);
   assert.equal(await isMenuOpen(), false);
 });
 
@@ -670,7 +706,7 @@ test('buttons already held on a newly connected controller do not fire', async (
   await page.evaluate(() => {
     window.__padList = [window.__padList[0], window.__second];
   });
-  await page.waitForTimeout(800);
+  await settle(800);
   assert.equal(await isMenuOpen(), false);
   await secondButton(START, false);
   await secondButton(SELECT, false);
@@ -687,14 +723,164 @@ test('buttons already held on a newly connected controller do not fire', async (
   await page.evaluate(() => {
     window.__padList = [window.__padList[0], window.__second];
   });
-  await page.waitForTimeout(600);
+  await settle(600);
   assert.equal(await isMenuOpen(), true);
   assert.equal(await focusIndex(), RESUME);
   // A fresh press on the same pad works.
   await secondButton(A, false);
   await secondButton(B, false);
   await secondButton(UP, false);
-  await page.waitForTimeout(100);
+  await settle();
   await secondButton(B, true);
   await waitForMenuClosed();
+});
+
+const FULLSCREEN_HINT =
+  'A gamepad cannot switch to full screen. Press F or tap the fullscreen button.';
+
+function fullscreenState() {
+  return page.evaluate(() => ({
+    native: document.fullscreenElement !== null,
+    pseudo: document.getElementById('app').classList.contains('pseudo-fullscreen'),
+  }));
+}
+
+function toastText() {
+  return page.evaluate(() => {
+    const toast = document.querySelector('[data-toast]');
+    return toast.hidden ? null : toast.textContent;
+  });
+}
+
+/** Open the menu by keyboard and move the focus to its Fullscreen button. */
+async function focusFullscreenItem() {
+  await page.keyboard.press('Escape');
+  await waitForMenuOpen();
+  await waitForMenuAvailability();
+  await page.keyboard.press('ArrowDown');
+  await waitForFocusIndex(SAVE);
+  await page.keyboard.press('ArrowDown');
+  await waitForFocusIndex(FULLSCREEN);
+}
+
+/** What the menu button and the on-screen button currently offer. */
+function fullscreenButtons() {
+  return page.evaluate(() => {
+    const menu = document.querySelector('[data-menu-action="fullscreen"]');
+    const osd = document.querySelector('[data-osd-action="fullscreen"]');
+    return [
+      menu.textContent,
+      menu.getAttribute('aria-pressed'),
+      osd.getAttribute('aria-label'),
+      osd.getAttribute('aria-pressed'),
+    ];
+  });
+}
+
+const OFFERS_ENTER = ['Fullscreen', 'false', 'Enter fullscreen', 'false'];
+const OFFERS_EXIT = ['Exit fullscreen', 'true', 'Exit fullscreen', 'true'];
+
+/** Press A from a page timer, after the last user gesture has expired (5 s). */
+async function gamepadFullscreenWithoutGesture() {
+  // Playwright's evaluate counts as a gesture, which would let the request
+  // through, so nothing is evaluated between scheduling and the press.
+  await page.evaluate((button) => {
+    setTimeout(() => window.__pad.press(button), 5500);
+    setTimeout(() => window.__pad.release(button), 5800);
+  }, A);
+  await page.waitForTimeout(6500);
+  assert.deepEqual(await fullscreenState(), { native: false, pseudo: true });
+  assert.equal(await toastText(), FULLSCREEN_HINT);
+  // A tap would enter real fullscreen now, so neither button offers an exit.
+  assert.deepEqual(await fullscreenButtons(), OFFERS_ENTER);
+}
+
+function waitForFullscreen(native, pseudo) {
+  return page.waitForFunction(
+    ({ native, pseudo }) =>
+      (document.fullscreenElement !== null) === native &&
+      document.getElementById('app').classList.contains('pseudo-fullscreen') === pseudo,
+    { native, pseudo },
+  );
+}
+
+for (const [name, press] of [
+  ['F', () => page.keyboard.press('f')],
+  ['the menu button', () => page.locator('[data-menu-action="fullscreen"]').click()],
+]) {
+  test(`after a refused gamepad fullscreen, ${name} once gives real fullscreen`, async () => {
+    await boot();
+    await focusFullscreenItem();
+    await gamepadFullscreenWithoutGesture();
+
+    await press();
+    await waitForFullscreen(true, false);
+    assert.deepEqual(await fullscreenButtons(), OFFERS_EXIT);
+    // A second press leaves it, and the next one is an ordinary toggle.
+    await press();
+    await waitForFullscreen(false, false);
+    await press();
+    await waitForFullscreen(true, false);
+  });
+}
+
+test('a refused upgrade keeps the fallback, and the next press leaves it', async () => {
+  await boot();
+  await focusFullscreenItem();
+  await gamepadFullscreenWithoutGesture();
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error('refused'));
+  });
+
+  await page.keyboard.press('f');
+  await settle();
+  await waitForFullscreen(false, true);
+  // No upgrade left: the fallback is now an ordinary one to leave.
+  assert.deepEqual(await fullscreenButtons(), OFFERS_EXIT);
+  await page.keyboard.press('f');
+  await waitForFullscreen(false, false);
+});
+
+test('a second gamepad press leaves the fallback', async () => {
+  await boot();
+  await focusFullscreenItem();
+  await gamepadFullscreenWithoutGesture();
+
+  await padDown(A);
+  await waitForFullscreen(false, false);
+  await padUp(A);
+  assert.deepEqual(await fullscreenButtons(), OFFERS_ENTER);
+  // Reopening the menu keeps the labels in step with the state.
+  await page.keyboard.press('Escape');
+  await waitForMenuClosed();
+  await page.keyboard.press('Escape');
+  await waitForMenuOpen();
+  assert.deepEqual(await fullscreenButtons(), OFFERS_ENTER);
+});
+
+test('no fullscreen hint for a refused keyboard request or without the API', async () => {
+  await boot();
+  await focusFullscreenItem();
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error('refused'));
+  });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() =>
+    document.getElementById('app').classList.contains('pseudo-fullscreen'),
+  );
+  await settle();
+  assert.notEqual(await toastText(), FULLSCREEN_HINT);
+
+  // Leave the fallback, then take the API away, as on iPhone.
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => {
+    delete Element.prototype.requestFullscreen;
+    delete Element.prototype.webkitRequestFullscreen;
+  });
+  await padDown(A);
+  await page.waitForFunction(() =>
+    document.getElementById('app').classList.contains('pseudo-fullscreen'),
+  );
+  await padUp(A);
+  assert.notEqual(await toastText(), FULLSCREEN_HINT);
 });
