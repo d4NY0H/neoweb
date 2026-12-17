@@ -16,8 +16,8 @@ Nothing yet.
   (gzip). Save states made with 0.4.13 still load.
 - Fast CD loading is faster: the fast-forward no longer waits about 4 ms
   between its slices. From the first data sector (the loading screen) to the
-  end of the fast-forward, measured on an Apple M4: Tumble Pop 1.9 -> 1.2 s,
-  Agony Reborn 3.7 -> 2.0 s. The CD BIOS animation before it is unchanged.
+  end of the fast-forward, measured on an Apple M4: one test disc 1.9 -> 1.2 s,
+  another 3.7 -> 2.0 s. The CD BIOS animation before it is unchanged.
 - Loading a quick save on the worker path no longer copies the state on the
   main thread first (about 7.8 MB for a CD game): the bytes read from the
   browser storage are handed to the engine worker directly.
@@ -140,7 +140,7 @@ Nothing yet.
   every rate are bit-identical to before.
 - Fast CD loading no longer runs on for up to 30 frames after a load: it now
   ends on the first frame with sound and plays it, so the start of title and
-  level music (up to 0.3 s in Tumble Pop) and inputs in that window are no
+  level music (up to 0.3 s on a test disc) and inputs in that window are no
   longer lost. Silent load gaps still do not end it, and a silent game start
   still ends it after 30 frames. The CD BIOS animation is unchanged.
 - The WASM build now force-resets the libchdr clone to its pin, like the core.
@@ -191,9 +191,9 @@ Nothing yet.
   upstream, and the option note now describes fast-forwarding CD loading
   screens with progress visible and the experimental caveat that CD data reads
   during play may also be fast-forwarded (no snackbar or badge). Measured on
-  desktop Chromium (worker path, off → on): Tumble Pop CHD 28.98 s → 17.37 s
-  (40.1 % less wall time), Agony Reborn CHD 38.17 s → 19.07 s (50.0 %),
-  Street Fighter II Collection loose cue/bin 38.17 s → 19.37 s (49.2 %);
+  desktop Chromium (worker path, off → on): first CHD image 28.98 s → 17.37 s
+  (40.1 % less wall time), second CHD image 38.17 s → 19.07 s (50.0 %),
+  loose cue/bin image 38.17 s → 19.37 s (49.2 %);
   progress screenshots stayed distinct and the console stayed clean.
 - Removed the rolling skipped-frame budget, cooldown and calm-frame safeguards
   from the CD fast-forward; it now runs until 30 consecutive frames without a
@@ -256,7 +256,7 @@ Nothing yet.
   runs in its own yielding 6 ms pump independent of the 60 Hz display tick, so
   it is sped up by CPU throughput while pause/menu still freezes it and Resume
   completes it; a normal load finishes without a cooldown and only the
-  safety-frame abort waits before retrying. On a real Tumble Pop CD image the
+  safety-frame abort waits before retrying. On a real CD image the
   measured loading sequence completed in 804 frames in about 1.9 s instead of
   about 13.6 s (roughly 85 % less wall time). The flag stays experimental
   because it may also trigger on streamed data during play.
