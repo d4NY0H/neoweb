@@ -7,6 +7,29 @@ numbers are the app release, not the Geolith core version.
 
 Nothing yet.
 
+## [0.4.15] - 2026-12-17
+
+### Fixed
+
+- Audio recovery: when "Resume audio" replaces the sound output, the old
+  output now stops for good before the new one plays. Before, an old output
+  that came back to life could run next to the new one and make the game run
+  too fast.
+- The diagnostic stats now report the length of the last CD fast-forward
+  (`cdSkip.lastFrames`); it used to be zeroed before it could be read.
+- The page no longer stays blank when the isolation service worker never
+  becomes active (GitHub Pages, first visit). After 8 seconds neoweb starts in
+  limited mode (no CD games) and the library says so; it does not reload by
+  itself. If the setup finishes later, the notice says that a reload enables CD
+  games. The library also says when CD games cannot work at all (no HTTPS,
+  service workers or browser storage).
+- A page load that fails inside the service worker now shows a short "could not
+  be loaded" page with a retry link.
+- The error overlays and the "Sound stopped" overlay can be operated with a
+  gamepad (D-pad or stick, A) and with the arrow keys; a failed start now
+  focuses "Back to library". Nothing reaches the game meanwhile, and a button
+  or key already held when the overlay appears does not press anything.
+
 ## [0.4.14] - 2026-12-17
 
 ### Changed

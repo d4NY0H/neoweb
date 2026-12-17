@@ -260,6 +260,16 @@ code {
   font-size: clamp(1rem, 2.4vw, 1.2rem);
 }
 
+.hero-notice {
+  max-width: 62ch;
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-lg);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
 .cta-row {
   display: flex;
   flex-wrap: wrap;
@@ -774,7 +784,8 @@ code {
 /* The gamepad highlight: a programmatic focus from the poller loop is not
    `:focus-visible`, so menu navigation paints the same ring explicitly. */
 .nw-switch.is-pad-focus,
-.nw-menu__action.is-pad-focus {
+.nw-menu__action.is-pad-focus,
+.overlay-actions .btn.is-pad-focus {
   outline: 3px solid #f6b900;
   outline-offset: 2px;
 }

@@ -148,7 +148,13 @@ export type GeolithEngineInstance = EngineInstance & {
     /** CD loading fast-forward state machine telemetry. */
     cdSkip: {
       active: boolean;
+      /** Frames of the running fast-forward (0 when none runs). */
       frames: number;
+      /**
+       * Length in frames of the last fast-forward that ended (finished,
+       * aborted or stopped by a core fault); 0 before the first one.
+       */
+      lastFrames: number;
       aborted: boolean;
     };
     vfs: {
@@ -1748,6 +1754,8 @@ export async function load(
     active: false,
     idle: 0,
     frames: 0,
+    /** Kept past the end of a run so the stats can still report it. */
+    lastFrames: 0,
     aborted: false,
   };
 
@@ -1769,6 +1777,7 @@ export async function load(
     // Clear skip_render unconditionally: the core does not serialize it, but
     // an active in-memory JS fast-forward may have left the flag set.
     mod._geowasm_skip_render(0);
+    if (wasActive) cdSkip.lastFrames = cdSkip.frames;
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
@@ -1780,6 +1789,7 @@ export async function load(
     if (!cdSkipAvailable) return;
     mod._geowasm_skip_render(0);
     mod._geowasm_cd_clear_sector_decoded();
+    cdSkip.lastFrames = cdSkip.frames;
     cdSkip.active = false;
     cdSkip.idle = 0;
     cdSkip.frames = 0;
@@ -1810,6 +1820,7 @@ export async function load(
         // keep the original failure
       }
     }
+    if (cdSkip.active) cdSkip.lastFrames = cdSkip.frames;
     cdSkip.aborted = cdSkip.active;
     cdSkip.active = false;
     cdSkip.idle = 0;
@@ -2139,6 +2150,7 @@ export async function load(
         cdSkip: {
           active: cdSkip.active,
           frames: cdSkip.frames,
+          lastFrames: cdSkip.lastFrames,
           aborted: cdSkip.aborted,
         },
         vfs: (() => {

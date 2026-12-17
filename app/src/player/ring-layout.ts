@@ -20,10 +20,17 @@ export const AUDIO_RING = {
   underruns: 2,
   /** Frames the worklet output (data or silence); the worker's audio clock. */
   consumed: 3,
+  /**
+   * Id of the one worklet processor allowed to consume (main thread only).
+   * A replaced processor sees a different id and stops before it touches the
+   * ring, so a revived old node cannot advance the cursors next to its
+   * successor.
+   */
+  consumer: 4,
   /** Number of Int32 control words before the sample data. */
-  controlWords: 4,
+  controlWords: 5,
   /** Byte offset of the sample data. */
-  controlBytes: 16,
+  controlBytes: 20,
 } as const;
 
 /** Frame ring: Int32 control words, then the RGBA frame buffers. */

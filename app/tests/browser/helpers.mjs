@@ -351,3 +351,79 @@ export async function dropFiles(page, selector, files) {
     },
   );
 }
+
+/**
+ * A mutable 17-button standard pad at `navigator.getGamepads()[0]`. A test may
+ * replace `window.__padList` to move it or to add controllers.
+ */
+export async function installSyntheticPad(target) {
+  await target.addInitScript(() => {
+    const buttons = Array.from({ length: 17 }, () => ({
+      pressed: false,
+      value: 0,
+    }));
+    const axes = [0, 0, 0, 0];
+    const pad = {
+      id: 'Synthetic pad (STANDARD GAMEPAD)',
+      index: 0,
+      connected: true,
+      mapping: 'standard',
+      timestamp: 0,
+      buttons,
+      axes,
+    };
+    Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true,
+      value: () => window.__padList.slice(),
+    });
+    window.__padList = [pad];
+    window.__pad = {
+      press(index) {
+        buttons[index].pressed = true;
+        buttons[index].value = 1;
+        pad.timestamp = performance.now();
+      },
+      release(index) {
+        buttons[index].pressed = false;
+        buttons[index].value = 0;
+        pad.timestamp = performance.now();
+      },
+      setAxis(index, value) {
+        axes[index] = value;
+        pad.timestamp = performance.now();
+      },
+      releaseAll() {
+        for (const button of buttons) {
+          button.pressed = false;
+          button.value = 0;
+        }
+        axes.fill(0);
+      },
+    };
+  });
+}
+
+/**
+ * Record the small, input-bearing messages the main thread posts to the
+ * engine worker. Big payloads (assets, state bytes) are reduced to their type,
+ * so the log stays serialisable and cheap.
+ */
+export async function recordEngineMessages(target) {
+  await target.addInitScript(() => {
+    window.__workerMessages = [];
+    const native = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message && typeof message === 'object' && typeof message.type === 'string') {
+        const entry = { type: message.type };
+        if (Array.isArray(message.masks)) entry.masks = message.masks.slice();
+        if (typeof message.mask === 'number') entry.mask = message.mask;
+        if (typeof message.sys === 'number') entry.sys = message.sys;
+        if (typeof message.port === 'number') entry.port = message.port;
+        if (typeof message.code === 'string') entry.code = message.code;
+        if (typeof message.down === 'boolean') entry.down = message.down;
+        window.__workerMessages.push(entry);
+      }
+      return native.call(this, message, transfer);
+    };
+  });
+}

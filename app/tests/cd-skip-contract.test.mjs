@@ -300,8 +300,24 @@ test('SDK keeps idle/slice, lifecycle cleanup, stats and silence pacing', () => 
   assert.match(destroyBody, /resetCdSkip\(\);/);
   assert.match(
     sdk,
-    /cdSkip: \{\s*active: cdSkip\.active,\s*frames: cdSkip\.frames,\s*aborted: cdSkip\.aborted,\s*\},/,
+    /cdSkip: \{\s*active: cdSkip\.active,\s*frames: cdSkip\.frames,\s*lastFrames: cdSkip\.lastFrames,\s*aborted: cdSkip\.aborted,\s*\},/,
   );
+  // Review no. 38: every way a run ends keeps its length for the stats
+  // before `frames` is zeroed (finish, reset/loadState/destroy, core fault).
+  const body = (start, end) => sdk.slice(sdk.indexOf(start), sdk.indexOf(end));
+  for (const [name, start, end] of [
+    ['finishCdSkip', 'const finishCdSkip = ', 'const failCore = '],
+    ['resetCdSkip', 'const resetCdSkip = ', 'const finishCdSkip = '],
+    ['failCore', 'const failCore = ', 'const assertCoreUsable = '],
+  ]) {
+    const text = body(start, end);
+    const keep = text.indexOf('cdSkip.lastFrames = cdSkip.frames');
+    const zero = text.indexOf('cdSkip.frames = 0');
+    assert.ok(keep >= 0, `${name} does not keep the last length`);
+    assert.ok(zero > keep, `${name} zeroes frames before keeping the length`);
+  }
+  // A new run does not wipe the previous run's length.
+  assert.doesNotMatch(body('const runCdSkipSlot = ', 'const runFrames = '), /lastFrames/);
   const runFramesBody = sdk.slice(
     sdk.indexOf('const runFrames = '),
     sdk.indexOf('const renderFrame = '),
@@ -367,6 +383,9 @@ test('shipped fast-forward artifacts match the new contract', () => {
     /noteCdSkipNormalFrame\(mod\._geowasm_cd_sector_decoded\(\) !== 0,?\)/,
   );
   assert.match(shippedSdk, /mod\._geowasm_skip_render\(0\);/);
+  // Review no. 38: the shipped SDK keeps the last run's length for the stats.
+  assert.match(shippedSdk, /cdSkip\.lastFrames = cdSkip\.frames/);
+  assert.match(shippedSdk, /lastFrames: cdSkip\.lastFrames/);
   assert.doesNotMatch(shippedSdk, /geowasm_clear_frame/);
   assert.doesNotMatch(shippedSdk, /geowasm_cd_game_started/);
   assert.doesNotMatch(shippedSdk, /'cd-skip'/);

@@ -477,6 +477,7 @@ test('worker init receives effective core options and stats agree', async () => 
   assert.deepEqual(stats.cdSkip, {
     active: false,
     frames: 0,
+    lastFrames: 0,
     aborted: false,
   });
 });
@@ -501,6 +502,7 @@ test('main-thread path receives overclock and reports it in stats', async () => 
   assert.deepEqual(stats.cdSkip, {
     active: false,
     frames: 0,
+    lastFrames: 0,
     aborted: false,
   });
 });

@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.14**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.15**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -96,7 +96,9 @@ until they disconnect. On a gamepad, any controller's Start+Select
 Select, which on a gamepad is the left bumper (L1/LB); the pad's own
 Select/Back button inserts a coin. With the menu open, the D-pad or left stick
 moves the highlight, A activates it, and
-B or Start closes it. In the menu the arrow keys move the highlight the same way
+B or Start closes it. Error
+messages and the "Sound stopped" notice work the same way (move, then A or
+Enter). In the menu the arrow keys move the highlight the same way
 and Enter or Space activate the focused entry. Disabled entries (Save/Load while
 busy or without a save) are skipped. On MVS and Universe BIOS
 hardware the touch **Select** button sends Select and inserts a credit, like the
@@ -140,7 +142,9 @@ connection when it starts.
 Current Safari (iOS, iPadOS, macOS), Chrome (Android, desktop) and other modern
 browsers. CD games need a cross-origin isolated page for the worker engine; on
 GitHub Pages a small service worker takes care of that and reloads the page once
-on the first visit.
+on the first visit. If that setup fails, the library page says so: reload, or
+close the tab and open neoweb again. With service workers or browser storage
+(cookies) blocked, CD games cannot start and the page says that instead.
 
 On iPad, native fullscreen keeps a system exit button in the top-left corner;
 that is iPadOS chrome and the page cannot remove it. Install the app to the home

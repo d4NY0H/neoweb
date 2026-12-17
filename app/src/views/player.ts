@@ -302,6 +302,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     {
       move: (direction) => moveMenuFocus(direction, true),
       activate: () => activateMenuFocus(),
+      // B/Start leave the menu only; an overlay needs an explicit choice.
       close: () => closeMenu(),
     },
   );
@@ -588,10 +589,27 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     padFocused?.classList.add('is-pad-focus');
   }
 
+  /** True while an error or "Sound stopped" overlay owns the screen. */
+  function overlayDialogOpen(): boolean {
+    return (
+      !overlay.hidden &&
+      (overlay.dataset.state === 'error' || overlay.dataset.state === 'audio')
+    );
+  }
+
+  /** Buttons of the dialog that has the pad: an overlay, else the menu. */
+  function dialogControls(): HTMLButtonElement[] {
+    if (overlayDialogOpen()) {
+      return Array.from(
+        overlayActions.querySelectorAll<HTMLButtonElement>('button:not([hidden])'),
+      );
+    }
+    return menuOpen ? menuControls() : [];
+  }
+
   /** Move focus to the previous/next enabled control, wrapping at the ends. */
   function moveMenuFocus(direction: MenuMove, fromGamepad: boolean): void {
-    if (!menuOpen) return;
-    const controls = menuControls();
+    const controls = dialogControls();
     const current = controls.indexOf(document.activeElement as HTMLButtonElement);
     const index = nextMenuIndex(
       controls.map((control) => !control.disabled),
@@ -610,8 +628,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
    * so a controller-only player can never be stuck without a target.
    */
   function activateMenuFocus(): void {
-    if (!menuOpen) return;
-    const controls = menuControls();
+    // While a recovery runs, the focus is parked on the card: a second A must
+    // not pick another button.
+    if (overlayDialogOpen() && audioRecoveryBusy) return;
+    const controls = dialogControls();
     const focused = controls.find(
       (control) => control === document.activeElement,
     );
@@ -917,6 +937,36 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     overlay.setAttribute('role', alert ? 'alert' : 'status');
     overlay.setAttribute('aria-live', alert ? 'assertive' : 'polite');
     if (!audio) overlay.removeAttribute('aria-busy');
+    syncPadMode();
+  }
+
+  /**
+   * An overlay with buttons takes the pads away from the game, as the menu
+   * does (the poller also runs after a failed boot). Entering the mode ignores
+   * buttons already held; leaving it drops input until they are released.
+   */
+  function syncPadMode(): void {
+    if (disposed || closing) return;
+    if (overlayDialogOpen()) {
+      poller.setMenuMode(true);
+      poller.start();
+      return;
+    }
+    setPadFocus(null);
+    if (!menuOpen) poller.setMenuMode(false);
+  }
+
+  /** Focus an overlay button, with the pad ring when a controller is there. */
+  function focusOverlayAction(button: HTMLButtonElement): void {
+    button.focus();
+    let connected = false;
+    try {
+      const pads = navigator.getGamepads?.() ?? [];
+      connected = Array.from(pads).some((pad) => pad?.connected);
+    } catch {
+      // blocked by a permissions policy: no pad ring
+    }
+    setPadFocus(connected ? button : null);
   }
 
   // --------------------------------------------------------- audio stall UI
@@ -951,7 +1001,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       detail ??
         'The browser stopped delivering audio frames, so the game is paused and your progress is safe. Resume audio to rebuild the sound path.',
     );
-    audioResumeAction.focus();
+    focusOverlayAction(audioResumeAction);
   }
 
   /** Pause and show the overlay once the player can actually see it. */
@@ -1062,8 +1112,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (menuOpen) closeMenu('error');
     input.releaseAll();
     setStatus('ERROR');
+    showErrorOverlay(title, message);
+  }
+
+  function showErrorOverlay(title: string, message: string): void {
     setOverlay('error', title, message);
-    overlayBackAction.focus();
+    focusOverlayAction(overlayBackAction);
   }
 
   function handleEngineEvent(event: GeolithEngineEvent): void {
@@ -1260,18 +1314,30 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     }
     trapTabKey(event, menu);
   });
-  // Same guard for the audio overlay: Enter/Space must activate its buttons,
-  // not the engine, and Tab stays inside the dialog.
+  // Same guard and movement for the error and audio overlays: keys must work
+  // their buttons, not the engine, and Tab stays inside the dialog.
   overlay.addEventListener('keydown', (event) => {
-    if (!audioOverlayOpen()) return;
+    if (!overlayDialogOpen()) return;
+    setPadFocus(null);
     if (event.code === 'Enter' || event.code === 'Space') {
       event.stopPropagation();
+      // A key still held from the game must not press the focused button.
+      if (event.repeat) event.preventDefault();
+    }
+    const move = menuMoveForKey(event.code);
+    if (move) {
+      event.preventDefault();
+      event.stopPropagation();
+      moveMenuFocus(move, false);
     }
     trapTabKey(event, overlay);
   });
+  overlay.addEventListener('pointerdown', () => setPadFocus(null));
   soundBadge.addEventListener('keydown', (event) => {
     if (event.code === 'Enter' || event.code === 'Space') {
       event.stopPropagation();
+      // The Enter that chose "Continue without sound" must not retry at once.
+      if (event.repeat) event.preventDefault();
     }
   });
   playerElement.addEventListener('click', (event) => {
@@ -1732,7 +1798,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
             console.error('[neoweb] worker engine failed', error);
             // Before boot finished, boot() reports the same error itself.
             if (!booted) {
-              setOverlay('error', 'Emulator worker failed', error.message);
+              showErrorOverlay('Emulator worker failed', error.message);
               return;
             }
             showEngineFailure('The emulator stopped', error.message);
@@ -1822,8 +1888,10 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       if (disposed) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error('[neoweb] engine boot failed', error);
+      engineFailed = true;
+      if (menuOpen) closeMenu('error');
       setStatus('ERROR');
-      setOverlay('error', 'Could not start the emulator', message);
+      showErrorOverlay('Could not start the emulator', message);
       audioEngine = null;
       if (engine) {
         destroyEngine(engine);

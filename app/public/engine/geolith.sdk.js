@@ -1381,6 +1381,8 @@ export async function load(config) {
         active: false,
         idle: 0,
         frames: 0,
+        /** Kept past the end of a run so the stats can still report it. */
+        lastFrames: 0,
         aborted: false,
     };
     // Created on the first fast-forward and closed by destroy(). A queued
@@ -1400,6 +1402,8 @@ export async function load(config) {
         // Clear skip_render unconditionally: the core does not serialize it, but
         // an active in-memory JS fast-forward may have left the flag set.
         mod._geowasm_skip_render(0);
+        if (wasActive)
+            cdSkip.lastFrames = cdSkip.frames;
         cdSkip.active = false;
         cdSkip.idle = 0;
         cdSkip.frames = 0;
@@ -1411,6 +1415,7 @@ export async function load(config) {
             return;
         mod._geowasm_skip_render(0);
         mod._geowasm_cd_clear_sector_decoded();
+        cdSkip.lastFrames = cdSkip.frames;
         cdSkip.active = false;
         cdSkip.idle = 0;
         cdSkip.frames = 0;
@@ -1444,6 +1449,8 @@ export async function load(config) {
                 // keep the original failure
             }
         }
+        if (cdSkip.active)
+            cdSkip.lastFrames = cdSkip.frames;
         cdSkip.aborted = cdSkip.active;
         cdSkip.active = false;
         cdSkip.idle = 0;
@@ -1773,6 +1780,7 @@ export async function load(config) {
                 cdSkip: {
                     active: cdSkip.active,
                     frames: cdSkip.frames,
+                    lastFrames: cdSkip.lastFrames,
                     aborted: cdSkip.aborted,
                 },
                 vfs: (() => {

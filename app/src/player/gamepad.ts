@@ -7,9 +7,9 @@
  * controller may open, navigate and close the menu; the combo is timed and
  * latched per pad, so two pads cannot make it up between them.
  *
- * One poller runs for the whole session. While the options menu is open it
- * sends no game masks at all and drives menu navigation instead; when the menu
- * closes, a leak latch drops input until every mapped button is released, so
+ * One poller runs for the whole session. While the options menu, or an error or
+ * audio overlay, is open it sends no game masks at all and drives that dialog's
+ * navigation instead; when it closes, a leak latch drops input until every mapped button is released, so
  * the A that activated a menu item cannot fire in the game.
  *
  * Player numbers come from `GamepadSlots`, not from the browser's pad index.

@@ -134,3 +134,28 @@ test('the built site isolates itself through the service worker and boots a game
     await context.close();
   }
 });
+
+test('a service worker that never activates leaves a usable page, without reloading', async () => {
+  const { context, page } = await newPage(browser);
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(ServiceWorkerContainer.prototype, 'ready', {
+        configurable: true,
+        get: () => new Promise((resolve) => (window.__activate = resolve)),
+      });
+    });
+    let loads = 0;
+    page.on('load', () => (loads += 1));
+    await page.goto(siteUrl);
+    await page.locator('[data-isolation-notice]').waitFor({ timeout: 20000 });
+    assert.equal(await page.locator('[data-action="start-windowed"]').isVisible(), true);
+    assert.equal(loads, 1);
+
+    // Ready after the limit: the notice says so, still without a reload.
+    await page.evaluate(() => window.__activate());
+    await page.getByText('Reload the page to enable CD games.').waitFor();
+    assert.equal(loads, 1);
+  } finally {
+    await context.close();
+  }
+});

@@ -3,8 +3,8 @@
  * AudioWorklet on the main thread (consumer). One producer, one consumer;
  * indices are in stereo frames and advanced with Atomics.
  *
- * Layout: [writeFrames, readFrames, underruns, consumedFrames] as Int32 (named
- * in `ring-layout.ts`), then interleaved Int16 L/R samples. Capacity is two
+ * Layout: [writeFrames, readFrames, underruns, consumedFrames, consumerId] as
+ * Int32 (named in `ring-layout.ts`), then interleaved Int16 L/R samples. Capacity is two
  * seconds of audio.
  *
  * The frame cursors are 32-bit and wrap at 2^32 frames (~24.9 hours at 48 kHz);
@@ -60,8 +60,21 @@ class NeowebRingSink extends AudioWorkletProcessor {
     this.cap = this.data.length >> 1;
     this.hadData = false;
     this.lastRead = 0;
+    this.id = options.processorOptions.consumerId;
+    this.retired = false;
   }
   process(inputs, outputs) {
+    // Only the current consumer may move the cursors. A replaced processor
+    // (recovery rung 2 or 3) sees a newer id and retires for good on its next
+    // quantum, before it reads anything, returning false so the node can be
+    // collected. A new processor can run before its id is published: it stays
+    // alive and silent until then.
+    const newer = (Atomics.load(this.control, ${AUDIO_RING.consumer}) - this.id) | 0;
+    if (this.retired || newer > 0) {
+      this.retired = true;
+      return false;
+    }
+    if (newer < 0) return true;
     const out = outputs[0];
     const L = out[0];
     const R = out[1] || out[0];
@@ -152,14 +165,23 @@ async function ensureRingWorklet(context: AudioContext): Promise<void> {
   }
 }
 
-/** Construct the sink node for a ring on an already-loaded context. */
+/**
+ * Construct the sink node for a ring on an already-loaded context and make it
+ * the ring's only consumer. The id is published only after construction
+ * succeeded, so a failed replacement leaves the old consumer in charge; once
+ * published, every earlier processor retires on its next quantum, before it
+ * reads the ring (`AUDIO_RING.consumer`).
+ */
 function createRingSink(context: AudioContext, ring: AudioRing): AudioWorkletNode {
-  return new AudioWorkletNode(context, 'neoweb-ring-sink', {
+  const consumerId = (Atomics.load(ring.control, AUDIO_RING.consumer) + 1) | 0;
+  const node = new AudioWorkletNode(context, 'neoweb-ring-sink', {
     numberOfInputs: 0,
     numberOfOutputs: 1,
     outputChannelCount: [2],
-    processorOptions: { sab: ring.sab },
+    processorOptions: { sab: ring.sab, consumerId },
   });
+  Atomics.store(ring.control, AUDIO_RING.consumer, consumerId);
+  return node;
 }
 
 function connectRingSink(context: AudioContext, ring: AudioRing): AudioWorkletNode {
@@ -206,6 +228,9 @@ export async function startRingAudio(
  * reporting `running` while the ring consumer is frozen; a new node on the
  * same context is the cheapest way back. The module is already registered, so
  * this is synchronous. The old node stays connected if construction fails.
+ * The old processor is not only disconnected: a disconnected node can keep
+ * running (its `process()` returns true), so the new consumer id retires it
+ * before the new node reads the ring.
  */
 export function replaceRingSink(audio: RingAudio): RingAudio {
   const node = createRingSink(audio.context, audio.ring);

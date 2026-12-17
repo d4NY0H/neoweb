@@ -2,7 +2,11 @@ import './styles.css';
 
 import type { SelectedFiles } from './assets';
 import { readCoreOptions, type CoreOptions } from './core-options';
-import { ensureCrossOriginIsolation } from './isolation';
+import {
+  ensureCrossOriginIsolation,
+  ISOLATION_NOTICES,
+  type IsolationNotice,
+} from './isolation';
 import type { GeolithEngine, GeolithSystem } from './engine-types';
 import { renderLanding } from './views/landing';
 import { renderPlayer } from './views/player';
@@ -26,6 +30,8 @@ export interface AppState {
    * the game then goes back to that entry instead of pushing a new one.
    */
   playerPushedFromLanding: boolean;
+  /** Set while running without isolation; the library page says why. */
+  isolationNotice: IsolationNotice | null;
 }
 
 export const appState: AppState = {
@@ -36,6 +42,7 @@ export const appState: AppState = {
   engine: null,
   audioContext: null,
   playerPushedFromLanding: false,
+  isolationNotice: null,
 };
 
 type ViewName = 'landing' | 'player';
@@ -107,6 +114,15 @@ function renderRoute(): void {
   cleanupCurrentView = views[next](root, appState);
 }
 
+/** The service worker became ready after start-up gave up on it. */
+function onIsolationLate(): void {
+  appState.isolationNotice = 'finished';
+  // No reload: a game may be running. Without the library on screen, its next
+  // render reads the state.
+  const notice = root.querySelector('[data-isolation-notice]');
+  if (notice) notice.textContent = ISOLATION_NOTICES.finished;
+}
+
 /**
  * Dev-only: preload file-picker fixtures from the URL so real-device and
  * simulator tests can reach the player without scriptable file pickers.
@@ -114,8 +130,11 @@ function renderRoute(): void {
  */
 async function bootstrap(): Promise<void> {
   try {
-    if (await ensureCrossOriginIsolation()) return;
+    const isolation = await ensureCrossOriginIsolation(undefined, onIsolationLate);
+    if (isolation === 'reload') return;
+    if (isolation !== 'ready') appState.isolationNotice ??= isolation;
   } catch (error) {
+    appState.isolationNotice = 'failed';
     // Isolation is an optimisation (worker engine); never a reason to stay blank.
     console.warn('[neoweb] cross-origin isolation check failed', error);
   }

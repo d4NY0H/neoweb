@@ -34,6 +34,7 @@ import {
   type GeolithSystem,
 } from '../engine-types';
 import { enterFullscreen } from '../fullscreen';
+import { ISOLATION_NOTICES } from '../isolation';
 import type { AppState } from '../main';
 import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import {
@@ -173,6 +174,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
         <p class="eyebrow">SNK Neo Geo · WebAssembly</p>
         <h1 class="wordmark">neoweb</h1>
         <p class="pitch">Neo Geo AES/MVS/CD emulator — runs entirely in your browser</p>
+        ${
+          state.isolationNotice
+            ? `<p class="hero-notice" role="alert" data-isolation-notice>${ISOLATION_NOTICES[state.isolationNotice]}</p>`
+            : ''
+        }
         <p class="legal">
           Powered by the
           <a href="https://gitlab.com/jgemu/geolith" target="_blank" rel="noopener">Geolith</a>
