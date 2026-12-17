@@ -370,7 +370,7 @@ function mkdirp(fs, path) {
         }
     }
 }
-async function writeStreamToFs(fs, path, stream, onBytes) {
+async function writeStreamToFs(fs, path, stream) {
     const handle = fs.open(path, 'w');
     const reader = stream.getReader();
     try {
@@ -380,7 +380,6 @@ async function writeStreamToFs(fs, path, stream, onBytes) {
                 break;
             if (value && value.byteLength) {
                 fs.write(handle, value, 0, value.byteLength);
-                onBytes?.(value.byteLength);
             }
         }
     }
@@ -398,43 +397,18 @@ async function writeStreamToFs(fs, path, stream, onBytes) {
  * binary by file name, and a flat layout is what the core's path resolution
  * expects. Returns the names written (for UI/error messages).
  */
-export async function extractDiscZipToFs(fs, zip, dir = '/disc', onProgress) {
+export async function extractDiscZipToFs(fs, zip, dir = '/disc') {
     const entries = readZipEntries(zip);
     const files = entries.filter((e) => !e.name.endsWith('/') && !e.name.startsWith('__MACOSX/'));
     if (!files.length)
         throw new ZipFormatError('zip: archive contains no files');
     mkdirp(fs, dir);
-    const total = files.reduce((sum, entry) => sum + entry.uncompressedSize, 0);
-    let done = 0;
-    let lastReport = 0;
-    let mode = null;
-    const noteMode = (entry) => {
-        if (entry.method !== METHOD_STORE && entry.method !== METHOD_DEFLATE)
-            return;
-        const entryMode = entry.method === METHOD_STORE ? 'store' : 'deflate';
-        mode = mode === null || mode === entryMode ? entryMode : 'mixed';
-    };
-    const progress = (count) => {
-        done += count;
-        if (!onProgress)
-            return;
-        // Report at most ~100 times, so even a 763 MB image updates smoothly
-        // without flooding the UI thread.
-        const step = Math.max(4 << 20, total / 100);
-        if (done - lastReport >= step || done >= total) {
-            lastReport = done;
-            onProgress(done, total, mode ?? 'store');
-        }
-    };
-    if (onProgress)
-        onProgress(0, total, 'store');
     const written = [];
     for (const entry of files) {
         const name = basename(entry.name);
         if (!name)
             continue;
         const path = `${dir}/${name}`;
-        noteMode(entry);
         if (/\.cue$/i.test(name)) {
             // Small text file: decode, normalise (basenames + relative indexes) and
             // write the result instead of the original bytes.
@@ -442,10 +416,9 @@ export async function extractDiscZipToFs(fs, zip, dir = '/disc', onProgress) {
             const text = new TextDecoder('utf-8').decode(raw);
             const rewritten = new TextEncoder().encode(normalizeCueSheet(text));
             writeBytesToFs(fs, path, rewritten);
-            progress(raw.byteLength);
         }
         else {
-            await writeStreamToFs(fs, path, zipEntryStream(zip, entry), progress);
+            await writeStreamToFs(fs, path, zipEntryStream(zip, entry));
         }
         written.push(name);
     }
@@ -459,4 +432,3 @@ export async function extractDiscZipToFs(fs, zip, dir = '/disc', onProgress) {
 export function zipUncompressedSize(zip) {
     return readZipEntries(zip).reduce((sum, e) => sum + e.uncompressedSize, 0);
 }
-//# sourceMappingURL=geolith.disc.js.map

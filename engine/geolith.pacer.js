@@ -88,4 +88,3 @@ export function paceAudioClock(input) {
     const frames = clampFrames(due - input.framesProduced, input.maxCatchup);
     return result(frames, 'audio', false, input.framesProduced + frames, input.audioClockZero);
 }
-//# sourceMappingURL=geolith.pacer.js.map

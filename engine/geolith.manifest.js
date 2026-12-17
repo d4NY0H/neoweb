@@ -1,4 +1,4 @@
-import { GEOLITH_OPTIONS_SCHEMA } from './geolith.options.js?v=0.4.13';
+import { GEOLITH_OPTIONS_SCHEMA } from './geolith.options.js?v=0.4.14';
 export const manifest = {
     id: 'geolith',
     version: '0.1.0',
@@ -37,4 +37,3 @@ export const manifest = {
     capabilities: { saveStates: true, sram: true, coreSelectable: false },
 };
 export default manifest;
-//# sourceMappingURL=geolith.manifest.js.map
