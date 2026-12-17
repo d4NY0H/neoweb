@@ -1,4 +1,4 @@
-import { GEOLITH_OPTIONS_SCHEMA } from './geolith.options.js?v=0.4.14';
+import { GEOLITH_OPTIONS_SCHEMA } from './geolith.options.js?v=0.4.15';
 export const manifest = {
     id: 'geolith',
     version: '0.1.0',
