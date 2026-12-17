@@ -10,8 +10,11 @@ import { manifest } from './geolith.manifest.js';
 import {
   decideCdAuxBios,
   extractDiscZipToFs,
+  newestUniBios,
   normalizeBiosZip,
+  prepareUniBiosZip,
   type EmscriptenFS,
+  type UniBiosVersion,
 } from './geolith.disc.js';
 import {
   CD_SKIP_SLICE_MS,
@@ -27,6 +30,7 @@ import {
   GEOLITH_REGION_IDS,
   GEOLITH_SYSTEM_IDS,
   type GeolithOptions,
+  type GeolithRegion,
   type GeolithSystem,
 } from './geolith.options.js';
 
@@ -145,6 +149,13 @@ export type GeolithEngineInstance = EngineInstance & {
       cdSkipLoading: boolean;
       overclock: boolean;
     };
+    /** Region the core runs (`options.region`). */
+    region: GeolithRegion;
+    /**
+     * Universe BIOS version the core runs (`4.0`, `3.3`, `2.3o`, ...), picked
+     * as the newest in the archive; null on every other system.
+     */
+    uniBios: string | null;
     /** CD loading fast-forward state machine telemetry. */
     cdSkip: {
       active: boolean;
@@ -620,6 +631,8 @@ function listZipNames(zip: Uint8Array): Set<string> {
  * from a console one. The Universe BIOS needs them too (geo.c treats
  * SYSTEM_UNI as MVS-class), so `uni` can only win on an MVS set — every
  * aes.zip also ships uni-bios_*.rom, and those alone are not enough to boot.
+ * Any Universe BIOS version counts (`newestUniBios`): old sets often carry
+ * only a 3.x.
  *
  * Returns null for anything else (CD sets, unrecognised zips); the caller
  * then keeps its configured default.
@@ -627,7 +640,7 @@ function listZipNames(zip: Uint8Array): Set<string> {
 function detectCartSystem(bios: Uint8Array): GeolithSystem | null {
   const names = listZipNames(bios);
   if (names.has('sfix.sfix') && names.has('sm1.sm1')) {
-    return names.has('uni-bios_4_0.rom') ? 'uni' : 'mvs';
+    return newestUniBios(names) ? 'uni' : 'mvs';
   }
   if (names.has('neo-epo.bin') || names.has('neo-po.bin')) return 'aes';
   return null;
@@ -995,6 +1008,16 @@ export async function load(
     opts.system === 'mvs' || (opts.system === 'uni' && opts.unihw === 'mvs');
 
   let bios2Bytes = toUint8(assets?.bios2);
+
+  // The core loads exactly uni-bios_4_0.rom. Any version is valid: the newest
+  // member is handed over under that name in an in-memory copy, and the
+  // caller's bytes stay as they are.
+  let uniBios: UniBiosVersion | null = null;
+  if (opts.system === 'uni') {
+    const prepared = prepareUniBiosZip(biosBytes);
+    biosBytes = prepared.zip;
+    uniBios = prepared.bios;
+  }
 
   // CD BIOS archives are often re-packed from MAME sets, and the member names
   // decide which core ROMs get loaded. Validate them here, so a wrong archive
@@ -2147,6 +2170,8 @@ export async function load(
           cdSkipLoading: cdSkipAvailable,
           overclock,
         },
+        region: opts.region,
+        uniBios: uniBios?.label ?? null,
         cdSkip: {
           active: cdSkip.active,
           frames: cdSkip.frames,

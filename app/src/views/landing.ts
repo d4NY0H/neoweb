@@ -23,13 +23,17 @@ import {
 } from '../assets';
 import {
   CORE_OPTION_LABELS,
+  CORE_REGION_LABELS,
+  CORE_REGIONS,
+  effectiveCoreOptions,
+  isCoreRegion,
+  regionSelectable,
   writeCoreOptions,
   type CoreOptions,
 } from '../core-options';
 import {
   GEOLITH_SYSTEMS,
   isCdSystem,
-  SYSTEM_BIOS_HINTS,
   SYSTEM_LABELS,
   type GeolithSystem,
 } from '../engine-types';
@@ -39,7 +43,9 @@ import type { AppState } from '../main';
 import { APP_VERSION, GEOLITH_VERSION } from '../version';
 import {
   biosHasLoTables,
+  biosHint,
   biosSystemProblem,
+  cartBiosRegionProblem,
   classifyBiosMembers,
 } from '../player/bios-members';
 import { buildVfsFromFiles } from '../player/cue-vfs';
@@ -168,6 +174,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       `<option value="${system}">${escapeHtml(SYSTEM_LABELS[system])}</option>`,
   ).join('');
 
+  const regionOptions = CORE_REGIONS.map(
+    (region) =>
+      `<option value="${region}">${escapeHtml(CORE_REGION_LABELS[region])}</option>`,
+  ).join('');
+
   root.innerHTML = `
     <section class="landing">
       <header class="hero">
@@ -289,6 +300,21 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
                 <p class="core-options-note" id="core-options-overclock-note">${escapeHtml(CORE_OPTION_LABELS.overclockNote)}</p>
               </div>
             </section>
+            <section class="core-options-group" data-core-group="region" aria-labelledby="core-options-region-heading">
+              <h2 class="field-label core-options-heading" id="core-options-region-heading">${escapeHtml(CORE_OPTION_LABELS.regionGroup)}</h2>
+              <div class="core-options-row">
+                <label class="visually-hidden" for="core-region-select">${escapeHtml(CORE_OPTION_LABELS.region)}</label>
+                <select
+                  id="core-region-select"
+                  class="select core-region-select"
+                  data-core-region
+                  aria-describedby="core-options-region-note"
+                >
+                  ${regionOptions}
+                </select>
+                <p class="core-options-note" id="core-options-region-note" data-core-region-note>${escapeHtml(CORE_OPTION_LABELS.regionNote)}</p>
+              </div>
+            </section>
           </div>
         </details>
       </div>
@@ -304,17 +330,21 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   const dropSummary = query<HTMLParagraphElement>('[data-drop-summary]');
   const systemSelect = query<HTMLSelectElement>('[data-system]');
   const discNote = query<HTMLParagraphElement>('[data-disc-note]');
-  const biosHint = query<HTMLParagraphElement>('[data-bios-hint]');
+  const biosHintLine = query<HTMLParagraphElement>('[data-bios-hint]');
   const biosDetails = query<HTMLDetailsElement>('[data-bios-details]');
   const biosDetailsBody = query<HTMLElement>('[data-bios-details-body]');
   const coreOptionsDetails = query<HTMLDetailsElement>('[data-core-options]');
   coreOptionsDetails.open = false;
-  const coreSwitches: Record<keyof CoreOptions, HTMLButtonElement> = {
+  /** The on/off options; the region has its own selector. */
+  type SwitchKey = Exclude<keyof CoreOptions, 'region'>;
+  const coreSwitches: Record<SwitchKey, HTMLButtonElement> = {
     cdSkipLoading: query<HTMLButtonElement>(
       '[data-core-switch="cdSkipLoading"]',
     ),
     overclock: query<HTMLButtonElement>('[data-core-switch="overclock"]'),
   };
+  const regionSelect = query<HTMLSelectElement>('[data-core-region]');
+  const regionNote = query<HTMLParagraphElement>('[data-core-region-note]');
 
   const inputs = {} as Record<RowSlot, HTMLInputElement>;
   const pickButtons = {} as Record<RowSlot, HTMLButtonElement>;
@@ -392,8 +422,28 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   systemSelect.value = state.system;
   updateSystemUi();
 
+  /** The region the selected system really runs (USA on the Universe BIOS). */
+  function effectiveRegion(): CoreOptions['region'] {
+    return effectiveCoreOptions(state.coreOptions, state.system).region;
+  }
+
   function updateCoreOptionsUi(): void {
-    for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
+    // The Universe BIOS keeps its own region: the selector shows the USA
+    // hardware it runs on and stays disabled; the stored choice comes back on
+    // the other systems.
+    const selectable = regionSelectable(state.system);
+    const region = effectiveRegion();
+    if (regionSelect.value !== region) regionSelect.value = region;
+    regionSelect.disabled = !selectable;
+    const note = !selectable
+      ? CORE_OPTION_LABELS.regionUniNote
+      : state.system === 'cdu'
+        ? CORE_OPTION_LABELS.regionCduNote
+        : isCdSystem(state.system)
+          ? CORE_OPTION_LABELS.regionCdNote
+          : CORE_OPTION_LABELS.regionNote;
+    if (regionNote.textContent !== note) regionNote.textContent = note;
+    for (const key of Object.keys(coreSwitches) as SwitchKey[]) {
       const control = coreSwitches[key];
       const checked = String(state.coreOptions[key] === true);
       if (control.getAttribute('aria-checked') !== checked) {
@@ -409,7 +459,7 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
       slotKinds.rom === 'neo-cartridge',
     );
     if (discNote.textContent !== text) discNote.textContent = text;
-    biosHint.textContent = `BIOS expected: ${SYSTEM_BIOS_HINTS[state.system]}.`;
+    biosHintLine.textContent = `BIOS expected: ${biosHint(state.system, effectiveRegion())}.`;
     updateCoreOptionsUi();
     updateMarks();
   }
@@ -1063,8 +1113,12 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
 
   /**
    * On a cartridge system, reject a BIOS zip that is a CD BIOS, a disc image,
-   * or has no cartridge markers at all. Negative markers only: a trimmed set
-   * with any cartridge entry (or the sfix/sm1 pair) stays valid.
+   * or has no cartridge markers at all; for that a trimmed set with any
+   * cartridge entry (or the sfix/sm1 pair) stays valid. One deliberate
+   * exception to "negative markers only" (owner decision): the one main BIOS
+   * ROM the core extracts for the system and region must be present (on the
+   * Universe BIOS: any uni-bios_*.rom), because the core cannot boot without
+   * exactly that file. See `cartBiosRegionProblem`.
    */
   async function checkBiosForSystem(): Promise<void> {
     if (isCdSystem(state.system)) {
@@ -1104,11 +1158,11 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
     ) {
       return;
     }
-    const problem = biosSystemProblem(
-      file.name,
-      classifyBiosMembers(names),
-      false,
-    );
+    // Negative markers first; then the one main BIOS ROM the core extracts
+    // for this system (any Universe BIOS version on uni).
+    const problem =
+      biosSystemProblem(file.name, classifyBiosMembers(names), false) ??
+      cartBiosRegionProblem(file.name, names, state.system, effectiveRegion());
     if (problem === null) {
       clearCartBiosError();
       return;
@@ -1305,7 +1359,27 @@ export function renderLanding(root: HTMLElement, state: AppState): () => void {
   window.addEventListener('dragover', refuseDragOver);
   window.addEventListener('drop', refuseDrop);
 
-  for (const key of Object.keys(coreSwitches) as (keyof CoreOptions)[]) {
+  regionSelect.addEventListener('change', () => {
+    const value = regionSelect.value;
+    if (!regionSelectable(state.system) || !isCoreRegion(value)) return;
+    state.coreOptions.region = value;
+    writeCoreOptions(state.coreOptions);
+    updateSystemUi();
+    // The required MVS/AES BIOS ROM depends on the region. This tail
+    // supersedes a pick's running checks (their tokens are bumped), so it runs
+    // the same steps as a pick: re-checking only the cartridge BIOS would drop
+    // the pick's auto-detection and CD BIOS check. Auto-detection still
+    // honours a manual system choice and is a no-op for unchanged files.
+    void withValidation((guard) =>
+      runValidationSteps(guard, [
+        autoDetectSystem,
+        checkCdBios,
+        checkBiosForSystem,
+      ]),
+    );
+  });
+
+  for (const key of Object.keys(coreSwitches) as SwitchKey[]) {
     coreSwitches[key].addEventListener('click', () => {
       state.coreOptions[key] = !state.coreOptions[key];
       updateCoreOptionsUi();

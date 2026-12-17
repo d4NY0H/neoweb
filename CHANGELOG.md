@@ -7,6 +7,34 @@ numbers are the app release, not the Geolith core version.
 
 Nothing yet.
 
+## [0.4.16] - 2026-12-17
+
+### Changed
+
+- Any Universe BIOS version works now, not only 4.0: neoweb uses the newest
+  `uni-bios_*.rom` in your `neogeo.zip`, so an older set with only a 3.x
+  version boots too. Your zip is not changed. On the Universe BIOS system the
+  landing page now reports a zip without any Universe BIOS before the game
+  starts, and the cartridge systems report a zip that lacks the system's main
+  BIOS ROM.
+
+### Added
+
+- Region selection in *Core options*: USA (default), Japan, Europe or Asia,
+  saved with the other options and used by both engine paths. MVS and AES load
+  the BIOS ROM of the chosen region; the "BIOS expected" line names it and the
+  BIOS row reports a zip without it. On the Universe BIOS the selector is off
+  and the system runs as USA (the BIOS keeps its own region setting in its
+  menu). On the CD systems the region sets the console's country code.
+- Quick saves are kept per game and region, because the core cannot load a
+  state from another region. Existing saves (all USA) keep working. On the
+  Universe BIOS a save belongs to the game, not to the `neogeo.zip`: picking a
+  zip with another Universe BIOS version finds the same save. The save
+  remembers the BIOS version; loading it under another version works but shows
+  a notice. Universe BIOS saves from earlier releases are still found and move
+  to the new place the next time you save. At most five saves are kept, as
+  before.
+
 ## [0.4.15] - 2026-12-17
 
 ### Fixed

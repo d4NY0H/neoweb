@@ -17,6 +17,7 @@ import {
   formatBytes,
   inspectAsset,
   readAssetBytes,
+  readZipMemberNames,
 } from '../assets';
 import {
   hasCoinSlot,
@@ -32,7 +33,12 @@ import {
   onFullscreenChange,
   toggleFullscreen,
 } from '../fullscreen';
-import { effectiveCoreOptions } from '../core-options';
+import {
+  CORE_REGION_LABELS,
+  effectiveCoreOptions,
+  type CoreRegion,
+} from '../core-options';
+import { newestUniBios } from '../player/bios-members';
 import {
   DEV_ENGINE_NONCE,
   engineAssetUrl,
@@ -52,11 +58,14 @@ import { gameContentDigest } from '../player/game-digest';
 import {
   NO_SAVE_HINT,
   checkCompatibility,
-  fingerprint,
   loadStateHint,
+  pickSaveMeta,
   saveLabel,
+  saveStateKeys,
   stateStorageMessage,
+  uniBiosNotice,
   type SaveStateFile,
+  type SaveStateKeys,
   type SaveStateMeta,
 } from '../player/save-state';
 import {
@@ -290,7 +299,12 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   /** The menu opened on `pagehide` without asking IndexedDB; ask on return. */
   let stateRefreshDeferred = false;
   /** Set once at boot from file metadata plus a bounded content sample. */
-  let gameFingerprint: string | null = null;
+  let gameSaveKeys: SaveStateKeys | null = null;
+  /**
+   * Universe BIOS version this game runs (the newest in the BIOS zip, as the
+   * engine picks it); null on other systems or when the zip cannot be read.
+   */
+  let gameUniBios: string | null = null;
   /** The engine stopped for good (worker crash or core failure). */
   let engineFailed = false;
 
@@ -663,9 +677,11 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   /**
    * A record is keyed by the selected files and a bounded sample of their
    * content, so the same cartridge and BIOS find it again while another game,
-   * BIOS, system or patched ROM does not.
+   * BIOS, system or patched ROM does not. The Universe BIOS system leaves the
+   * BIOS file out, so another Universe BIOS version finds the same save (see
+   * `saveStateKeys`).
    */
-  function buildFingerprint(digest: number): string {
+  function buildSaveKeys(digest: number): SaveStateKeys {
     const files: SaveStateFile[] = [];
     const add = (role: SaveStateFile['role'], file: File | null): void => {
       if (!file) return;
@@ -680,12 +696,33 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     add('bios', state.files.bios);
     add('bios2', state.files.bios2);
     for (const disc of state.files.disc) add('disc', disc);
-    return fingerprint(state.system, files, digest);
+    // One save per region: the core refuses a state from another region.
+    return saveStateKeys(state.system, files, digest, gameRegion());
+  }
+
+  /** The region the core runs for this game (USA on the Universe BIOS). */
+  function gameRegion(): CoreRegion {
+    return effectiveCoreOptions(state.coreOptions, state.system).region;
   }
 
   /** Null until boot has identified the game; both actions stay disabled. */
   function stateFingerprint(): string | null {
-    return gameFingerprint;
+    return gameSaveKeys?.key ?? null;
+  }
+
+  /**
+   * This game's save metadata: the record under the current key, or under
+   * the legacy key when that one is newer (a Universe BIOS save from before
+   * the key left the BIOS file out). Its `fingerprint` is where the bytes are.
+   */
+  async function findSaveMeta(): Promise<SaveStateMeta | null> {
+    const keys = gameSaveKeys;
+    if (!keys) return null;
+    const current = await withStateStore((store) => store.getMeta(keys.key));
+    if (!keys.legacyKey) return current;
+    const legacyKey = keys.legacyKey;
+    const legacy = await withStateStore((store) => store.getMeta(legacyKey));
+    return pickSaveMeta(current, legacy);
   }
 
   function stateStore(): Promise<StateStore> {
@@ -754,7 +791,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (!booted || disposed || !fingerprint) return;
     try {
       // Metadata only: opening the menu must not read a multi-megabyte state.
-      const record = await withStateStore((store) => store.getMeta(fingerprint));
+      const record = await findSaveMeta();
       if (disposed) return;
       applyStateAvailability(record);
     } catch (error) {
@@ -806,9 +843,15 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         coreVersion: GEOLITH_VERSION,
         appVersion: APP_VERSION,
         savedAt: Date.now(),
+        region: gameRegion(),
+        ...(gameUniBios ? { uniBios: gameUniBios } : {}),
         bytes,
       };
-      await withStateStore((store) => store.put(record));
+      // A save under the current key supersedes one under the legacy key.
+      const legacyKey = gameSaveKeys?.legacyKey;
+      await withStateStore((store) =>
+        store.put(record, legacyKey ? [legacyKey] : []),
+      );
       if (!disposed) showToast('State saved');
     } catch (error) {
       if (!disposed) showToast(stateActionError(error, 'save'));
@@ -823,7 +866,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
     if (!engine || !booted || stateBusy || !fingerprint) return;
     beginStateRequest();
     try {
-      const meta = await withStateStore((store) => store.getMeta(fingerprint));
+      const meta = await findSaveMeta();
       if (!meta) {
         if (!disposed) showToast(NO_SAVE_HINT);
         return;
@@ -837,13 +880,20 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
         if (!disposed) showToast(compatibility.message);
         return;
       }
-      const record = await withStateStore((store) => store.getRecord(fingerprint));
+      const record = await withStateStore((store) =>
+        store.getRecord(meta.fingerprint),
+      );
       if (!record) {
         if (!disposed) showToast(NO_SAVE_HINT);
         return;
       }
       await engine.loadState(record.bytes);
-      if (!disposed) showToast('State loaded');
+      if (!disposed) {
+        // A state from another Universe BIOS version still loads; say so.
+        const notice = uniBiosNotice(record.uniBios, gameUniBios);
+        if (notice) showToast(notice, 8000);
+        else showToast('State loaded');
+      }
     } catch (error) {
       if (!disposed) showToast(stateActionError(error, 'load'));
     } finally {
@@ -1707,12 +1757,16 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       // The quick-save key includes a bounded content sample, so a patched or
       // re-downloaded ROM with unchanged metadata cannot share another game's
       // slot. Computed once per boot; the menu is unreachable until booted.
-      gameFingerprint = buildFingerprint(
+      gameSaveKeys = buildSaveKeys(
         await gameContentDigest(romFile, {
           streamed: isCdSystem(state.system),
           loaded: rom,
         }),
       );
+      gameUniBios =
+        state.system === 'uni'
+          ? (newestUniBios(await readZipMemberNames(biosFile))?.label ?? null)
+          : null;
       if (disposed) {
         releasePreUnlockedAudio();
         return;
@@ -1749,7 +1803,8 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       const coreOptions = effectiveCoreOptions(state.coreOptions, state.system);
       const options = {
         system: state.system,
-        region: 'us' as const,
+        // USA on the Universe BIOS, the stored choice elsewhere.
+        region: coreOptions.region,
         gamepads: false,
         cdSkipLoading: coreOptions.cdSkipLoading,
         overclock: coreOptions.overclock,
@@ -1838,7 +1893,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
       setOverlay(
         'loading',
         'Booting core…',
-        `${state.system.toUpperCase()} · region US. Audio starts on the first input.`,
+        `${state.system.toUpperCase()} · region ${CORE_REGION_LABELS[effectiveCoreOptions(state.coreOptions, state.system).region]}. Audio starts on the first input.`,
       );
 
       // The previous main-thread game may still be writing its savedata.

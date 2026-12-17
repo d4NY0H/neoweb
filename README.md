@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.15**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.16**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -23,8 +23,8 @@ never uploaded. Only use dumps you are allowed to use.
 - **Your files stay yours.** Everything runs on your device: no upload, no
   account, no ads, no tracking scripts.
 - **Saves are kept.** Memory card and backup RAM are stored in your browser.
-- **Quick save states.** Save and load one state per game from the in-game
-  menu; it stays in your browser.
+- **Quick save states.** Save and load one state per game and region from the
+  in-game menu; it stays in your browser.
 - **Accurate core.** Emulation by [Geolith](https://gitlab.com/jgemu/geolith).
 
 ## Low latency by design
@@ -46,7 +46,7 @@ never uploaded. Only use dumps you are allowed to use.
 
 | System | BIOS zip and members | Second BIOS |
 |---|---|---|
-| Universe BIOS | `neogeo.zip` — `uni-bios_4_0.rom`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
+| Universe BIOS | `neogeo.zip` — `uni-bios_*.rom` (any version), `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
 | MVS (US) | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` | |
 | AES (US) | `aes.zip` — `neo-epo.bin`, `000-lo.lo` | |
 | CD front loader | `neocd.zip` — `front-sp1.bin`, `000-lo.lo` | |
@@ -55,9 +55,17 @@ never uploaded. Only use dumps you are allowed to use.
 | CD Universe BIOS | `neocdz.zip` — `uni-bioscd33.rom`, `000-lo.lo` | |
 | The Irritating Maze | `neogeo.zip` — `sp-u2.sp1`, `000-lo.lo`, `sfix.sfix`, `sm1.sm1` (same as MVS) | `irrmaze.zip` — `236-bios.sp1` |
 
-neoweb always runs the US region, so the MVS and AES cartridge sets are the US
-ones (`sp-u2.sp1`, `neo-epo.bin`). The Universe BIOS must be version 4.0: the
-core loads `uni-bios_4_0.rom` by name, and another version is not supported.
+The table shows the default region, USA. Pick another one under *Core
+options → Region*; MVS and AES then need that region's BIOS ROM in the
+zip: MVS Japan `japan-j3.bin`, Europe `sp-s2.sp1`, Asia `sp-45.sp1`; AES Japan
+`neo-po.bin` (Europe and Asia use `neo-epo.bin` like the USA). The Universe
+BIOS keeps its own region setting (change it in its menu), so neoweb runs it as
+USA hardware and the selector is off there. On the CD systems the region sets
+the console's country code; Europe and Asia send the same code.
+
+Any Universe BIOS version works: neoweb uses the newest `uni-bios_*.rom` in the
+zip, so an older set with only a 3.x version is fine too. Your zip is never
+changed.
 MAME `neocd.zip` sets contain `000-lo.lo`, so the CD front/top loaders need
 only that one zip; a second BIOS is only for The Irritating Maze
 (`irrmaze.zip` — `236-bios.sp1`).
@@ -105,12 +113,16 @@ hardware the touch **Select** button sends Select and inserts a credit, like the
 arcade Select/Coin button; on AES and the CD systems it sends Select only. The
 menu also resets the game (NVRAM, cartridge SRAM, memory card and CD saves are
 kept). The menu's **Save state** / **Load state** entries keep one quick state
-per game (five games at most, oldest evicted); both close the menu on the tap,
+per game and region (five states at most, oldest evicted; the core cannot load
+a state from another region); both close the menu on the tap,
 like **Reset game** — Save resumes the game at once, Load once the state has
 been applied (or the attempt has failed). Loading a state keeps your current
 NVRAM, cartridge SRAM, memory card and CD saves. A game's own copy of that data
 in work RAM is part of the state and may still win, for example over newer MVS
-high scores.
+high scores. On the Universe BIOS a state belongs to the game, not to the
+zip: a `neogeo.zip` with another Universe BIOS version finds it. The state
+remembers its BIOS version; loading it under another version works but shows a
+notice.
 
 ## Install
 

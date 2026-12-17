@@ -17,8 +17,11 @@ import {
   isSaveStateMeta,
   isSaveStateRecord,
   loadStateHint,
+  pickSaveMeta,
   saveLabel,
+  saveStateKeys,
   stateStorageMessage,
+  uniBiosNotice,
 } from '../src/player/save-state.ts';
 
 const FILES = [
@@ -220,4 +223,109 @@ test('every storage failure has a user-facing message', () => {
   assert.match(messages[0], /private mode/);
   assert.match(messages[1], /Free up space in your browser/);
   assert.doesNotMatch(messages[1], /remove another game/);
+});
+
+test('region: USA keeps the key from before regions; every other region has its own', () => {
+  // The pre-region key, written out literally: existing US saves must match.
+  const legacy = JSON.stringify([
+    'mvs',
+    DIGEST >>> 0,
+    ...FILES.map((f) => JSON.stringify([f.role, f.name, f.size, f.lastModified])).sort(),
+  ]);
+  assert.equal(fingerprint('mvs', FILES, DIGEST), legacy);
+  assert.equal(fingerprint('mvs', FILES, DIGEST, 'us'), legacy);
+  const keys = ['us', 'jp', 'eu', 'as'].map((region) => fingerprint('mvs', FILES, DIGEST, region));
+  assert.equal(new Set(keys).size, 4);
+  // Order-independent for every region.
+  assert.equal(
+    fingerprint('mvs', FILES, DIGEST, 'jp'),
+    fingerprint('mvs', [...FILES].reverse(), DIGEST, 'jp'),
+  );
+});
+
+test('meta guard: region and uniBios are optional strings', () => {
+  assert.equal(isSaveStateMeta(record()), true);
+  assert.equal(isSaveStateMeta(record({ region: 'jp', uniBios: '3.3' })), true);
+  assert.equal(isSaveStateMeta(record({ region: 1 })), false);
+  assert.equal(isSaveStateMeta(record({ uniBios: 4 })), false);
+  assert.equal(isSaveStateRecord(record({ uniBios: '4.0' })), true);
+});
+
+test('Universe BIOS notice only when both versions are known and differ', () => {
+  assert.equal(uniBiosNotice('4.0', '4.0'), null);
+  // Records from before the field existed load without a false warning.
+  assert.equal(uniBiosNotice(undefined, '3.3'), null);
+  assert.equal(uniBiosNotice('4.0', null), null);
+  assert.equal(
+    uniBiosNotice('4.0', '3.3'),
+    'State loaded. It was saved with Universe BIOS 4.0; this game now runs 3.3. If it misbehaves, reset the game.',
+  );
+});
+
+test('the eviction cap counts records, so per-region saves share it', () => {
+  assert.equal(MAX_SAVED_GAMES, 5);
+  const keys = ['us', 'jp', 'eu', 'as'].map((region, index) => ({
+    fingerprint: fingerprint('mvs', FILES, DIGEST, region),
+    savedAt: index,
+  }));
+  const other = { fingerprint: fingerprint('aes', FILES, DIGEST), savedAt: 10 };
+  const incoming = fingerprint('mvs', FILES, DIGEST + 1);
+  assert.deepEqual(evictionVictims([...keys, other], incoming), [keys[0].fingerprint]);
+});
+
+test('save keys: every system but uni keeps the plain fingerprint', () => {
+  for (const system of ['aes', 'mvs', 'cdf', 'cdt', 'cdz', 'cdu']) {
+    for (const region of ['us', 'jp', 'eu', 'as']) {
+      assert.deepEqual(saveStateKeys(system, FILES, DIGEST, region), {
+        key: fingerprint(system, FILES, DIGEST, region),
+        legacyKey: null,
+      });
+    }
+  }
+  // Byte-identical to the key format stored before this change.
+  assert.equal(
+    saveStateKeys('mvs', FILES, DIGEST).key,
+    JSON.stringify([
+      'mvs',
+      DIGEST >>> 0,
+      JSON.stringify(['bios', 'neogeo.zip', 131_072, 1_700_000_001_000]),
+      JSON.stringify(['rom', 'turfmast.neo', 30_000_000, 1_700_000_000_000]),
+    ]),
+  );
+});
+
+test('save keys: uni leaves the BIOS file out and keeps the old key as legacy', () => {
+  const keys = saveStateKeys('uni', FILES, DIGEST);
+  assert.equal(keys.key, fingerprint('uni', [FILES[0]], DIGEST));
+  assert.equal(keys.legacyKey, fingerprint('uni', FILES, DIGEST));
+  assert.notEqual(keys.key, keys.legacyKey);
+
+  // Another neogeo.zip (another Universe BIOS version) finds the same save.
+  const otherBios = [FILES[0], { ...FILES[1], size: 2_000_000, lastModified: 5 }];
+  const other = saveStateKeys('uni', otherBios, DIGEST);
+  assert.equal(other.key, keys.key);
+  assert.notEqual(other.legacyKey, keys.legacyKey);
+
+  // Another game still gets another key, and uni never shares with mvs.
+  assert.notEqual(saveStateKeys('uni', FILES, DIGEST + 1).key, keys.key);
+  assert.notEqual(saveStateKeys('mvs', [FILES[0]], DIGEST).key, keys.key);
+
+  // Without a BIOS file there is nothing to leave out.
+  assert.deepEqual(saveStateKeys('uni', [FILES[0]], DIGEST), {
+    key: fingerprint('uni', [FILES[0]], DIGEST),
+    legacyKey: null,
+  });
+});
+
+test('pickSaveMeta: the newer save wins, the current key on a tie', () => {
+  const current = { fingerprint: 'new', savedAt: 20 };
+  const older = { fingerprint: 'old', savedAt: 10 };
+  const newer = { fingerprint: 'old', savedAt: 30 };
+  const tie = { fingerprint: 'old', savedAt: 20 };
+  assert.equal(pickSaveMeta(null, null), null);
+  assert.equal(pickSaveMeta(current, null), current);
+  assert.equal(pickSaveMeta(null, older), older);
+  assert.equal(pickSaveMeta(current, older), current);
+  assert.equal(pickSaveMeta(current, newer), newer);
+  assert.equal(pickSaveMeta(current, tie), current);
 });

@@ -4,6 +4,9 @@ import * as coreOptionsModule from '../src/core-options.ts';
 import {
   CORE_OPTIONS_STORAGE_KEY,
   CORE_OPTION_LABELS,
+  CORE_REGION_LABELS,
+  CORE_REGIONS,
+  regionSelectable,
   DEFAULT_CORE_OPTIONS,
   effectiveCoreOptions,
   parseCoreOptions,
@@ -17,8 +20,8 @@ import {
   GEOLITH_OPTIONS_SCHEMA,
 } from '../../engine/src/geolith.options.ts';
 
-const ALL_ON = { cdSkipLoading: true, overclock: true };
-const ALL_OFF = { cdSkipLoading: false, overclock: false };
+const ALL_ON = { cdSkipLoading: true, overclock: true, region: 'us' };
+const ALL_OFF = { cdSkipLoading: false, overclock: false, region: 'us' };
 
 function memoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
@@ -45,11 +48,13 @@ test('serialize writes the versioned schema without retired keys and parse round
     version: 1,
     cdSkipLoading: true,
     overclock: false,
+    region: 'us',
   });
   assert.equal(json.includes('cdSpeedHack'), false);
   assert.deepEqual(parseCoreOptions(json), {
     cdSkipLoading: true,
     overclock: false,
+    region: 'us',
   });
   // Only known keys are serialized, and values are coerced to booleans.
   const extra = serializeCoreOptions({
@@ -62,6 +67,7 @@ test('serialize writes the versioned schema without retired keys and parse round
     version: 1,
     cdSkipLoading: false,
     overclock: true,
+    region: 'us',
   });
 });
 
@@ -84,7 +90,7 @@ test('old stored cdSpeedHack values are ignored safely', () => {
   const legacy = parseCoreOptions(
     '{"version":1,"cdSkipLoading":true,"cdSpeedHack":true,"overclock":false}',
   );
-  assert.deepEqual(legacy, { cdSkipLoading: true, overclock: false });
+  assert.deepEqual(legacy, { cdSkipLoading: true, overclock: false, region: 'us' });
   assert.equal('cdSpeedHack' in legacy, false);
   assert.deepEqual(
     readCoreOptions(
@@ -93,7 +99,7 @@ test('old stored cdSpeedHack values are ignored safely', () => {
           '{"version":1,"cdSpeedHack":true,"overclock":true}',
       }),
     ),
-    { cdSkipLoading: false, overclock: true },
+    { cdSkipLoading: false, overclock: true, region: 'us' },
   );
 });
 
@@ -106,7 +112,7 @@ test('sanitizeCoreOptions falls back per field for non-booleans and ignores unkn
       overclock: 1,
       extra: true,
     }),
-    { cdSkipLoading: true, overclock: false },
+    { cdSkipLoading: true, overclock: false, region: 'us' },
   );
   assert.deepEqual(
     sanitizeCoreOptions({
@@ -114,7 +120,7 @@ test('sanitizeCoreOptions falls back per field for non-booleans and ignores unkn
       cdSpeedHack: false,
       overclock: true,
     }),
-    { cdSkipLoading: false, overclock: true },
+    { cdSkipLoading: false, overclock: true, region: 'us' },
   );
   assert.deepEqual(sanitizeCoreOptions(undefined), ALL_OFF);
   assert.deepEqual(sanitizeCoreOptions('object'), ALL_OFF);
@@ -126,17 +132,18 @@ test('read/write round-trip through a fake storage and use neoweb.coreOptions', 
   writeCoreOptions({ ...ALL_ON, cdSkipLoading: false }, storage);
   assert.equal(
     storage.map.get('neoweb.coreOptions'),
-    '{"version":1,"cdSkipLoading":false,"overclock":true}',
+    '{"version":1,"cdSkipLoading":false,"overclock":true,"region":"us"}',
   );
   assert.deepEqual(readCoreOptions(storage), {
     cdSkipLoading: false,
     overclock: true,
+    region: 'us',
   });
   assert.deepEqual(readCoreOptions(memoryStorage()), ALL_OFF);
   assert.deepEqual(readCoreOptions(null), ALL_OFF);
   assert.deepEqual(
     readCoreOptions(memoryStorage({ 'neoweb.coreOptions': '{"version":1,"overclock":true}' })),
-    { cdSkipLoading: false, overclock: true },
+    { cdSkipLoading: false, overclock: true, region: 'us' },
   );
 });
 
@@ -180,18 +187,19 @@ test('effectiveCoreOptions ignores fast CD loading on cartridges and maps CD sys
     assert.deepEqual(effectiveCoreOptions(ALL_ON, system), {
       cdSkipLoading: false,
       overclock: true,
+      region: 'us',
     });
     assert.deepEqual(effectiveCoreOptions(ALL_OFF, system), ALL_OFF);
   }
   for (const system of ['cdz', 'cdf', 'cdt', 'cdu']) {
     assert.deepEqual(effectiveCoreOptions(ALL_ON, system), ALL_ON);
     assert.deepEqual(
-      effectiveCoreOptions({ cdSkipLoading: true, overclock: false }, system),
-      { cdSkipLoading: true, overclock: false },
+      effectiveCoreOptions({ cdSkipLoading: true, overclock: false, region: 'us' }, system),
+      { cdSkipLoading: true, overclock: false, region: 'us' },
     );
     assert.deepEqual(
-      effectiveCoreOptions({ cdSkipLoading: false, overclock: true }, system),
-      { cdSkipLoading: false, overclock: true },
+      effectiveCoreOptions({ cdSkipLoading: false, overclock: true, region: 'us' }, system),
+      { cdSkipLoading: false, overclock: true, region: 'us' },
     );
   }
 });
@@ -234,4 +242,44 @@ test('engine options schema and defaults include the remaining core options and 
     properties.cdSkipLoading.description,
     /once the game has started|streamed data|FMV/i,
   );
+});
+
+test('region: validated per field, USA by default and for records without one', () => {
+  for (const region of ['us', 'jp', 'eu', 'as']) {
+    assert.equal(sanitizeCoreOptions({ region }).region, region);
+    assert.equal(parseCoreOptions(serializeCoreOptions({ ...ALL_OFF, region })).region, region);
+  }
+  for (const region of ['US', 'japan', '', null, 1, ['jp'], undefined]) {
+    assert.equal(sanitizeCoreOptions({ region }).region, 'us', `input: ${String(region)}`);
+  }
+  // A record from before the region existed keeps its switches and gets USA.
+  assert.deepEqual(parseCoreOptions('{"version":1,"cdSkipLoading":true,"overclock":true}'), {
+    ...ALL_ON,
+  });
+  assert.equal(
+    serializeCoreOptions({ ...ALL_OFF, region: 'jp' }),
+    '{"version":1,"cdSkipLoading":false,"overclock":false,"region":"jp"}',
+  );
+});
+
+test('region: the Universe BIOS always runs USA; every other system keeps the choice', () => {
+  for (const region of ['us', 'jp', 'eu', 'as']) {
+    assert.equal(effectiveCoreOptions({ ...ALL_OFF, region }, 'uni').region, 'us');
+    for (const system of ['mvs', 'aes', 'cdf', 'cdt', 'cdz', 'cdu']) {
+      assert.equal(effectiveCoreOptions({ ...ALL_OFF, region }, system).region, region);
+    }
+  }
+  assert.equal(regionSelectable('uni'), false);
+  assert.equal(regionSelectable('mvs'), true);
+  assert.equal(regionSelectable('cdu'), true);
+  assert.deepEqual(CORE_REGIONS, ['us', 'jp', 'eu', 'as']);
+  assert.deepEqual(Object.values(CORE_REGION_LABELS), ['USA', 'Japan', 'Europe', 'Asia']);
+});
+
+test('region labels explain the Universe BIOS menu and the shared CD code', () => {
+  assert.equal(CORE_OPTION_LABELS.regionGroup, 'Region');
+  assert.match(CORE_OPTION_LABELS.regionUniNote, /Universe BIOS: set the region in its own menu/);
+  assert.match(CORE_OPTION_LABELS.regionUniNote, /USA/);
+  assert.match(CORE_OPTION_LABELS.regionCdNote, /Europe and Asia use the same code/);
+  assert.match(CORE_OPTION_LABELS.regionNote, /BIOS ROM of this region/);
 });

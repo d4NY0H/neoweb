@@ -6,16 +6,32 @@
  * the browser bundle imports the same functions, so the gate the tests check is
  * the gate the app enforces.
  *
- * One save per game. The key is a fingerprint over the system, the selected
- * files (role, name, size, last-modified) and a bounded sample of the game
- * content, so picking the same cartridge and BIOS again matches while a
- * different game, BIOS, system or patched ROM does not. The state
- * format is tied to the Geolith core: a metadata record carries the core version
- * that wrote the bytes and is never loaded by another core. The core reports a
- * size mismatch itself when handed foreign bytes; the app gate is version-only.
+ * One save per game and region. The key is a fingerprint over the system,
+ * the region (left out for USA, so keys written before regions existed stay
+ * valid), the selected files (role, name, size, last-modified) and a bounded
+ * sample of the game content, so picking the same cartridge and BIOS again
+ * matches while a different game, BIOS, system, region or patched ROM does
+ * not. The core itself refuses a state from another region or system
+ * (`geo_state_load_raw`), which is why the region is part of the key. The
+ * state format is tied to the Geolith core: a metadata record carries the
+ * core version that wrote the bytes and is never loaded by another core. The
+ * core reports a size mismatch itself when handed foreign bytes; the app gate
+ * is version-only.
+ *
+ * The Universe BIOS system leaves the BIOS file out of the key (see
+ * `saveStateKeys()`): every Universe BIOS version runs the same game, so a
+ * save follows the game to another neogeo.zip. Its record carries the BIOS
+ * version it ran instead. Loading it under another version still works but
+ * shows a notice; a record without the field (written before it existed)
+ * loads without one.
  */
 
-/** Oldest saves are evicted once this many games have one. */
+/**
+ * Oldest saves are evicted once this many records exist. A record is one
+ * game in one region, so a game saved in two regions takes two places. The
+ * cap bounds storage (up to ~7.8 MB per CD state), and switching regions is
+ * rare, so the cap stays at five records rather than growing per region.
+ */
 export const MAX_SAVED_GAMES = 5;
 
 /** Bytes sampled from each end of the game content for `contentDigest()`. */
@@ -56,6 +72,13 @@ export interface SaveStateMeta {
   appVersion: string;
   /** Epoch milliseconds; eviction removes the oldest. */
   savedAt: number;
+  /** Region the core ran (`us` when absent: records from before regions). */
+  region?: string;
+  /**
+   * Universe BIOS version the core ran (`4.0`, `3.3`, ...), only on the
+   * Universe BIOS system. Absent on older records and other systems.
+   */
+  uniBios?: string;
 }
 
 export interface SaveStateRecord extends SaveStateMeta {
@@ -112,18 +135,92 @@ export function contentDigest(bytes: Uint8Array): number {
  * Stable game identity. Roles and file metadata are serialised and sorted, so
  * selection order does not matter and a changed file (size or mtime) is a
  * different game. The system is part of the key: the same ROM on aes and mvs
- * does not share a save. `digest` comes from `contentDigest()` and separates
- * same-metadata files with different bytes.
+ * does not share a save. So is the region the core runs, except USA: a USA
+ * key is exactly the key from before regions existed, so those saves stay
+ * valid. `digest` comes from `contentDigest()` and separates same-metadata
+ * files with different bytes.
  */
 export function fingerprint(
   system: string,
   files: readonly SaveStateFile[],
   digest: number,
+  region = 'us',
 ): string {
   const rows = files
     .map((file) => JSON.stringify([file.role, file.name, file.size, file.lastModified]))
     .sort();
-  return JSON.stringify([system, digest >>> 0, ...rows]);
+  // A file row always starts with `[`, so the region entry cannot collide.
+  const regionPart = region === 'us' ? [] : [`region:${region}`];
+  return JSON.stringify([system, digest >>> 0, ...regionPart, ...rows]);
+}
+
+/** Where a game's quick save lives, see `saveStateKeys()`. */
+export interface SaveStateKeys {
+  /** Key every new save is written under. */
+  key: string;
+  /**
+   * Older key that may still hold this game's save, or null. Read as a
+   * fallback and deleted when the game is saved under `key`.
+   */
+  legacyKey: string | null;
+}
+
+/**
+ * The quick-save keys for a game. Every system except the Universe BIOS uses
+ * `fingerprint()` over all selected files, unchanged. The Universe BIOS
+ * system leaves the BIOS file out, so picking a neogeo.zip with another
+ * Universe BIOS version finds the same save (and the load shows the version
+ * notice). Its saves written before that change sit under the key with the
+ * BIOS file, which stays readable as `legacyKey`.
+ */
+export function saveStateKeys(
+  system: string,
+  files: readonly SaveStateFile[],
+  digest: number,
+  region = 'us',
+): SaveStateKeys {
+  const withBios = fingerprint(system, files, digest, region);
+  if (system !== 'uni' || !files.some((file) => file.role === 'bios')) {
+    return { key: withBios, legacyKey: null };
+  }
+  const key = fingerprint(
+    system,
+    files.filter((file) => file.role !== 'bios'),
+    digest,
+    region,
+  );
+  return { key, legacyKey: withBios };
+}
+
+/**
+ * The save to offer when a game has one under its key and one under its
+ * legacy key: the newer one, and the current key on a tie. Either may be
+ * null.
+ */
+export function pickSaveMeta<T extends Pick<SaveStateMeta, 'savedAt'>>(
+  current: T | null,
+  legacy: T | null,
+): T | null {
+  if (!legacy) return current;
+  if (!current) return legacy;
+  return legacy.savedAt > current.savedAt ? legacy : current;
+}
+
+/**
+ * Notice for loading a Universe BIOS state under another BIOS version, or
+ * null. Only both versions known and different give a notice: a record from
+ * before the field existed loads without one.
+ */
+export function uniBiosNotice(
+  recordVersion: string | undefined,
+  currentVersion: string | null,
+): string | null {
+  if (typeof recordVersion !== 'string' || currentVersion === null) return null;
+  if (recordVersion === currentVersion) return null;
+  return (
+    `State loaded. It was saved with Universe BIOS ${recordVersion}; ` +
+    `this game now runs ${currentVersion}. If it misbehaves, reset the game.`
+  );
 }
 
 export function coreVersionMismatchMessage(
@@ -204,7 +301,9 @@ export function isSaveStateMeta(value: unknown): value is SaveStateMeta {
     typeof meta.system === 'string' &&
     typeof meta.coreVersion === 'string' &&
     typeof meta.appVersion === 'string' &&
-    typeof meta.savedAt === 'number'
+    typeof meta.savedAt === 'number' &&
+    (meta.region === undefined || typeof meta.region === 'string') &&
+    (meta.uniBios === undefined || typeof meta.uniBios === 'string')
   );
 }
 

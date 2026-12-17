@@ -265,12 +265,18 @@ export class StateStore {
    * Write metadata and bytes, evicting the oldest games beyond the cap, all in
    * one transaction. Resolves on commit, so "State saved" cannot appear for a
    * record the database did not keep; a failed eviction aborts the save too.
+   * `replaces` names older keys of the same game (`SaveStateKeys.legacyKey`):
+   * they are deleted in the same transaction, before eviction counts the
+   * records, so a superseded save never holds one of the places.
    */
-  put(record: SaveStateRecord): Promise<void> {
-    return guardConnection(this, () => this.putRecord(record));
+  put(record: SaveStateRecord, replaces: readonly string[] = []): Promise<void> {
+    return guardConnection(this, () => this.putRecord(record, replaces));
   }
 
-  private putRecord(record: SaveStateRecord): Promise<void> {
+  private putRecord(
+    record: SaveStateRecord,
+    replaces: readonly string[],
+  ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let transaction: IDBTransaction;
       try {
@@ -299,11 +305,19 @@ export class StateStore {
         coreVersion: record.coreVersion,
         appVersion: record.appVersion,
         savedAt: record.savedAt,
+        ...(record.region === undefined ? {} : { region: record.region }),
+        ...(record.uniBios === undefined ? {} : { uniBios: record.uniBios }),
       };
       let cursor: IDBRequest<IDBCursor | null>;
       try {
+        for (const key of replaces) {
+          if (key === record.fingerprint) continue;
+          records.delete(key);
+          metas.delete(key);
+        }
         records.put(record);
         metas.put(meta);
+        // Requests run in order, so the cursor no longer sees the replaced keys.
         cursor = metas.index(SAVED_AT_INDEX).openKeyCursor();
       } catch (error) {
         try {

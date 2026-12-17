@@ -12,6 +12,8 @@
  *    selected CD system, before the bytes ever reach the core. It never opens
  *    nested archives: a wrapper zip fails the member check with a clear
  *    message, so flat MAME sets are required.
+ *  - `prepareUniBiosZip()` picks the newest Universe BIOS of a cartridge set
+ *    and hands it to the core under the one name the core loads.
  *  - `extractDiscZipToFs()` streams `.cue`/`.bin` members straight into the
  *    Emscripten MEMFS chunk by chunk, so a 763 MB image costs one copy in the
  *    wasm heap, not two (plus the JS copy of the ZIP the caller already has).
@@ -42,6 +44,8 @@ export type ZipEntry = {
   name: string;
   method: number;
   flags: number;
+  /** CRC-32 of the uncompressed data, from the central directory. */
+  crc32: number;
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
@@ -142,6 +146,7 @@ export function readZipEntries(zip: Uint8Array): ZipEntry[] {
     }
     const flags = dv.getUint16(off + 8, true);
     const method = dv.getUint16(off + 10, true);
+    const crc32 = dv.getUint32(off + 16, true);
     let compressedSize = dv.getUint32(off + 20, true);
     let uncompressedSize = dv.getUint32(off + 24, true);
     const nameLen = dv.getUint16(off + 28, true);
@@ -166,6 +171,7 @@ export function readZipEntries(zip: Uint8Array): ZipEntry[] {
       name,
       method,
       flags,
+      crc32,
       compressedSize,
       uncompressedSize,
       localHeaderOffset,
@@ -424,6 +430,185 @@ export async function normalizeBiosZip(
     );
   }
   return zip;
+}
+
+/* ------------------------------------------------------- Universe BIOS */
+
+/**
+ * The only Universe BIOS member the core's `geo_bios_load()` extracts for
+ * `SYSTEM_UNI`. miniz looks it up at the archive root and ignores case.
+ */
+export const UNI_BIOS_CORE_MEMBER = 'uni-bios_4_0.rom';
+
+/** `uni-bios_<major>_<minor>[o].rom`; the `o` marks an older build. */
+const UNI_BIOS_MEMBER_RE = /^uni-bios_(\d+)_(\d+)(o?)\.rom$/i;
+
+/** One Universe BIOS member of a cartridge BIOS archive. */
+export type UniBiosVersion = {
+  /** Member name exactly as stored in the archive. */
+  member: string;
+  major: number;
+  minor: number;
+  /** `uni-bios_X_Yo.rom`: an older build of the same version number. */
+  older: boolean;
+  /** Display form, e.g. `4.0` or `2.3o`. */
+  label: string;
+};
+
+/**
+ * Parse a root-level Universe BIOS member name. A name inside a folder is not
+ * one: the core looks members up at the archive root only. The CD Universe
+ * BIOS (`uni-bioscd33.rom`) does not match.
+ */
+export function parseUniBiosMember(name: string): UniBiosVersion | null {
+  if (name.includes('/') || name.includes('\\')) return null;
+  const match = UNI_BIOS_MEMBER_RE.exec(name);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const older = match[3] !== '';
+  return {
+    member: name,
+    major,
+    minor,
+    older,
+    label: `${major}.${minor}${older ? 'o' : ''}`,
+  };
+}
+
+/**
+ * The newest Universe BIOS among the member names: by major, then minor, and
+ * a plain `X_Y` beats the older `X_Yo` build of the same number. Versions
+ * newer than 4.0 are picked the same way. Null when there is none.
+ */
+export function newestUniBios(names: Iterable<string>): UniBiosVersion | null {
+  let best: UniBiosVersion | null = null;
+  for (const name of names) {
+    const version = parseUniBiosMember(name);
+    if (!version) continue;
+    if (
+      !best ||
+      version.major > best.major ||
+      (version.major === best.major && version.minor > best.minor) ||
+      (version.major === best.major &&
+        version.minor === best.minor &&
+        best.older &&
+        !version.older)
+    ) {
+      best = version;
+    }
+  }
+  return best;
+}
+
+/**
+ * Rebuild a zip with renamed members, copying every member's compressed bytes
+ * unchanged (method, CRC and sizes come from the central directory). Members
+ * mapped to null are left out. A new buffer is returned; the input is never
+ * modified.
+ */
+function renameZipMembers(
+  zip: Uint8Array,
+  entries: readonly ZipEntry[],
+  rename: (entry: ZipEntry) => string | null,
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const kept: { entry: ZipEntry; name: Uint8Array; utf8: boolean }[] = [];
+  for (const entry of entries) {
+    const name = rename(entry);
+    if (name === null) continue;
+    if (
+      entry.compressedSize > 0xfffffffe ||
+      entry.uncompressedSize > 0xfffffffe ||
+      entry.dataOffset + entry.compressedSize > zip.byteLength
+    ) {
+      throw new ZipFormatError(`zip: member "${entry.name}" is out of range`);
+    }
+    kept.push({ entry, name: encoder.encode(name), utf8: /[^\x00-\x7f]/.test(name) });
+  }
+
+  let localSize = 0;
+  let centralSize = 0;
+  for (const { entry, name } of kept) {
+    localSize += 30 + name.length + entry.compressedSize;
+    centralSize += 46 + name.length;
+  }
+  const out = new Uint8Array(localSize + centralSize + 22);
+  const dv = new DataView(out.buffer);
+  const offsets: number[] = [];
+  let p = 0;
+  // Sizes live in the headers below, so no data descriptor (bit 3) follows.
+  const flagsOf = (entry: ZipEntry, utf8: boolean): number =>
+    (entry.flags & ~0x0008 & ~0x0800) | (utf8 ? 0x0800 : 0);
+  for (const { entry, name, utf8 } of kept) {
+    offsets.push(p);
+    dv.setUint32(p, SIG_LOCAL, true);
+    dv.setUint16(p + 4, 20, true);
+    dv.setUint16(p + 6, flagsOf(entry, utf8), true);
+    dv.setUint16(p + 8, entry.method, true);
+    dv.setUint32(p + 14, entry.crc32, true);
+    dv.setUint32(p + 18, entry.compressedSize, true);
+    dv.setUint32(p + 22, entry.uncompressedSize, true);
+    dv.setUint16(p + 26, name.length, true);
+    out.set(name, p + 30);
+    p += 30 + name.length;
+    out.set(zip.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize), p);
+    p += entry.compressedSize;
+  }
+  const centralStart = p;
+  kept.forEach(({ entry, name, utf8 }, index) => {
+    dv.setUint32(p, SIG_CENTRAL, true);
+    dv.setUint16(p + 4, 20, true);
+    dv.setUint16(p + 6, 20, true);
+    dv.setUint16(p + 8, flagsOf(entry, utf8), true);
+    dv.setUint16(p + 10, entry.method, true);
+    dv.setUint32(p + 16, entry.crc32, true);
+    dv.setUint32(p + 20, entry.compressedSize, true);
+    dv.setUint32(p + 24, entry.uncompressedSize, true);
+    dv.setUint16(p + 28, name.length, true);
+    dv.setUint32(p + 42, offsets[index], true);
+    out.set(name, p + 46);
+    p += 46 + name.length;
+  });
+  dv.setUint32(p, SIG_EOCD, true);
+  dv.setUint16(p + 8, kept.length, true);
+  dv.setUint16(p + 10, kept.length, true);
+  dv.setUint32(p + 12, p - centralStart, true);
+  dv.setUint32(p + 16, centralStart, true);
+  return out;
+}
+
+/**
+ * Prepare a cartridge BIOS archive for the Universe BIOS system.
+ *
+ * Any Universe BIOS version is valid; the newest one in the archive is used.
+ * The core loads exactly `uni-bios_4_0.rom`, so when the newest member has
+ * another name, an in-memory copy of the archive is returned in which that
+ * member carries the core's name (a `uni-bios_4_0.rom` that is not the newest
+ * is left out). The member bytes are copied unchanged and the caller's buffer
+ * is never modified. Throws when the archive holds no Universe BIOS.
+ */
+export function prepareUniBiosZip(zip: Uint8Array): {
+  zip: Uint8Array;
+  bios: UniBiosVersion;
+} {
+  const entries = readZipEntries(zip);
+  const bios = newestUniBios(entries.map((entry) => entry.name));
+  if (!bios) {
+    const found = entries.map((entry) => entry.name);
+    throw new Error(
+      'geolith: no Universe BIOS (uni-bios_*.rom) in the BIOS archive — ' +
+        'expected a MAME neogeo.zip that contains one ' +
+        `(${found.length ? `found: ${found.join(', ')}` : 'the archive has no files'}).`,
+    );
+  }
+  if (bios.member.toLowerCase() === UNI_BIOS_CORE_MEMBER) return { zip, bios };
+  const renamed = renameZipMembers(zip, entries, (entry) => {
+    if (entry.name === bios.member) return UNI_BIOS_CORE_MEMBER;
+    if (entry.name.toLowerCase() === UNI_BIOS_CORE_MEMBER) return null;
+    return entry.name;
+  });
+  return { zip: renamed, bios };
 }
 
 /* --------------------------------------------------------- disc ingestion */

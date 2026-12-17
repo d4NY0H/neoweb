@@ -4,6 +4,8 @@ import { crc32 } from 'node:zlib';
 import {
   biosHasLoTables,
   biosSystemProblem,
+  cartBiosRegionProblem,
+  cartMainBiosMember,
   classifyBiosMembers,
   normalizeBiosMemberNames,
 } from '../src/player/bios-members.ts';
@@ -209,4 +211,36 @@ test('problem: cartridge and irrmaze BIOSes are accepted on both system kinds', 
     assert.equal(biosSystemProblem('neogeo.zip', 'cart', isCd), null);
     assert.equal(biosSystemProblem('irrmaze.zip', 'irrmaze', isCd), null);
   }
+});
+
+test('region BIOS: the member the core extracts per cartridge system and region', () => {
+  assert.equal(cartMainBiosMember('mvs', 'us'), 'sp-u2.sp1');
+  assert.equal(cartMainBiosMember('mvs', 'jp'), 'japan-j3.bin');
+  assert.equal(cartMainBiosMember('mvs', 'eu'), 'sp-s2.sp1');
+  assert.equal(cartMainBiosMember('mvs', 'as'), 'sp-45.sp1');
+  assert.equal(cartMainBiosMember('aes', 'jp'), 'neo-po.bin');
+  for (const region of ['us', 'eu', 'as']) {
+    assert.equal(cartMainBiosMember('aes', region), 'neo-epo.bin');
+  }
+  assert.equal(cartMainBiosMember('uni', 'jp'), null);
+  assert.equal(cartMainBiosMember('cdz', 'jp'), null);
+});
+
+test('region BIOS: a missing member is named with the system and region', () => {
+  const mvsUs = ['sp-u2.sp1', '000-lo.lo', 'sfix.sfix', 'sm1.sm1'];
+  assert.equal(cartBiosRegionProblem('neogeo.zip', mvsUs, 'mvs', 'us'), null);
+  assert.equal(
+    cartBiosRegionProblem('neogeo.zip', mvsUs, 'mvs', 'jp'),
+    '“neogeo.zip” has no japan-j3.bin, the MVS BIOS for the Japan region — choose a MAME neogeo.zip that contains it, or change the region.',
+  );
+  // The core finds members at the root, case ignored.
+  assert.equal(cartBiosRegionProblem('neogeo.zip', ['JAPAN-J3.BIN'], 'mvs', 'jp'), null);
+  assert.notEqual(cartBiosRegionProblem('neogeo.zip', ['bios/japan-j3.bin'], 'mvs', 'jp'), null);
+  assert.equal(cartBiosRegionProblem('aes.zip', ['neo-epo.bin'], 'aes', 'eu'), null);
+  assert.match(
+    cartBiosRegionProblem('aes.zip', ['neo-epo.bin'], 'aes', 'jp'),
+    /has no neo-po\.bin, the AES BIOS for the Japan region — choose a MAME aes\.zip/,
+  );
+  // CD systems are checked by the engine member check instead.
+  assert.equal(cartBiosRegionProblem('neocdz.zip', [], 'cdz', 'jp'), null);
 });

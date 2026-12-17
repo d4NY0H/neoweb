@@ -1,16 +1,16 @@
 /**
  * BIOS hint coverage.
  *
- * `SYSTEM_BIOS_HINTS` is the only BIOS guidance on the landing page, so it must
- * name the archive and every member the pinned core actually loads. The README
+ * `biosHint()` is the only BIOS guidance on the landing page, so it must name
+ * the archive and every member the pinned core actually loads. The README
  * BIOS table repeats the same names for the download instructions; without a
  * drift test the two would diverge silently.
  *
  * The member lists come from the pinned core: `geo_bios_load()` in `geo.c` for
- * the cartridge systems (US region, the app's fixed region) and
- * `engine/src/geolith.disc.ts` for the CD systems. The Universe BIOS is the
- * exception worth pinning: only 4.0 boots, because the core extracts
- * `uni-bios_4_0.rom` by name.
+ * the cartridge systems (the default US region here) and
+ * `engine/src/geolith.disc.ts` for the CD systems. The Universe BIOS takes any
+ * version: the engine hands the newest `uni-bios_*.rom` to the core under the
+ * one name it loads.
  */
 
 import assert from 'node:assert/strict';
@@ -18,7 +18,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SYSTEM_BIOS_HINTS } from '../src/engine-types.ts';
+import { GEOLITH_SYSTEMS } from '../src/engine-types.ts';
+import { biosHint } from '../src/player/bios-members.ts';
+
+/** The US-region hint per system, the landing page default. */
+const SYSTEM_BIOS_HINTS = Object.fromEntries(
+  GEOLITH_SYSTEMS.map((system) => [system, biosHint(system, 'us')]),
+);
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -30,7 +36,7 @@ const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
 const EXPECTED = {
   uni: {
     archive: 'neogeo.zip',
-    members: ['uni-bios_4_0.rom', '000-lo.lo', 'sfix.sfix', 'sm1.sm1'],
+    members: ['uni-bios_*.rom', '000-lo.lo', 'sfix.sfix', 'sm1.sm1'],
     row: 'Universe BIOS',
   },
   mvs: {
@@ -110,17 +116,15 @@ for (const [system, expected] of Object.entries(EXPECTED)) {
   });
 }
 
-test('the Universe BIOS hint pins 4.0 and rejects other versions', () => {
+test('the Universe BIOS hint and README accept any version and drop the 4.0-only claim', () => {
   const hint = SYSTEM_BIOS_HINTS.uni;
-  assert.match(hint, /uni-bios_4_0\.rom/);
-  assert.match(hint, /4\.0/);
-  assert.match(hint, /not supported|unsupported/i);
-});
-
-test('the README states the US region and the 4.0-only Universe BIOS', () => {
-  assert.match(readme, /always runs the US region/);
-  assert.match(readme, /4\.0/);
-  assert.match(readme, /not supported|unsupported/i);
+  assert.match(hint, /any version/);
+  assert.match(hint, /newest/);
+  assert.doesNotMatch(hint, /uni-bios_4_0\.rom|4\.0|not supported|unsupported/i);
+  const row = rows.find((candidate) => candidate.label === 'Universe BIOS');
+  assert.doesNotMatch(row.text, /uni-bios_4_0\.rom/);
+  assert.match(readme, /Any Universe BIOS version works/);
+  assert.doesNotMatch(readme, /version 4\.0|4\.0 only|not supported/i);
 });
 
 test('the Irritating Maze README row names the main and auxiliary members', () => {
@@ -191,4 +195,42 @@ test('no hint falls back to a vague "containing the BIOS" phrase', () => {
   for (const [system, hint] of Object.entries(SYSTEM_BIOS_HINTS)) {
     assert.doesNotMatch(hint, /containing (the )?BIOS/i, `${system}: ${hint}`);
   }
+});
+
+/** geo_bios_load(): the main BIOS ROM per cartridge system and region. */
+const REGION_MEMBERS = {
+  mvs: { us: 'sp-u2.sp1', jp: 'japan-j3.bin', eu: 'sp-s2.sp1', as: 'sp-45.sp1' },
+  aes: { us: 'neo-epo.bin', jp: 'neo-po.bin', eu: 'neo-epo.bin', as: 'neo-epo.bin' },
+};
+const REGION_NAMES = { us: 'USA', jp: 'Japan', eu: 'Europe', as: 'Asia' };
+
+test('MVS and AES hints name the BIOS ROM the core loads for each region', () => {
+  for (const [system, members] of Object.entries(REGION_MEMBERS)) {
+    for (const [region, member] of Object.entries(members)) {
+      const hint = biosHint(system, region);
+      assert.ok(hint.includes(member), `${system}/${region}: ${hint}`);
+      assert.ok(hint.includes(`${REGION_NAMES[region]} region`), `${system}/${region}: ${hint}`);
+      for (const other of Object.values(members)) {
+        if (other !== member) assert.ok(!hint.includes(other), `${system}/${region} names ${other}`);
+      }
+    }
+  }
+});
+
+test('the Universe BIOS and CD hints do not depend on the region', () => {
+  for (const system of ['uni', 'cdf', 'cdt', 'cdz', 'cdu']) {
+    for (const region of ['jp', 'eu', 'as']) {
+      assert.equal(biosHint(system, region), biosHint(system, 'us'), `${system}/${region}`);
+    }
+  }
+});
+
+test('the README names every regional MVS/AES BIOS ROM', () => {
+  for (const members of Object.values(REGION_MEMBERS)) {
+    for (const member of Object.values(members)) {
+      assert.ok(readme.includes(`\`${member}\``), `README does not name ${member}`);
+    }
+  }
+  assert.match(readme, /Core\s+options → Region/);
+  assert.doesNotMatch(readme, /always runs the US region/);
 });

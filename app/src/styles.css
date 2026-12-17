@@ -583,6 +583,20 @@ code {
   border-radius: var(--radius-sm);
 }
 
+/* Same 44 px touch target as the switches; dimmed when the system ignores it. */
+.core-region-select {
+  min-height: 44px;
+}
+
+.core-region-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.core-region-select:disabled:hover {
+  border-color: var(--border-strong);
+}
+
 .core-options-note {
   margin: 0 0 var(--space-2);
   padding-left: 2px;

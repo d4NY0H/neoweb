@@ -15,6 +15,7 @@ import {
   CD_MAIN_MEMBERS,
   classifyBiosMembers,
   normalizeBiosMemberNames,
+  newestUniBios,
 } from './player/bios-members';
 
 export type AssetSlot = 'rom' | 'bios' | 'bios2';
@@ -443,9 +444,10 @@ export async function detectSystemForFiles(
   files: SelectedFiles,
   current: GeolithSystem,
 ): Promise<GeolithSystem | null> {
-  const biosNames = files.bios
-    ? normalizeBiosMemberNames(await readZipMemberNames(files.bios))
-    : [];
+  const rawBiosNames = files.bios ? await readZipMemberNames(files.bios) : null;
+  const biosNames = normalizeBiosMemberNames(rawBiosNames);
+  // Any Universe BIOS version selects uni, the way the engine picks it.
+  const hasUniBios = newestUniBios(rawBiosNames) !== null;
   const hasNeocdBin = biosNames.includes('neocd.bin');
   const hasFrontTop = biosNames.some((n) => CD_MAIN_MEMBERS.includes(n));
 
@@ -461,7 +463,7 @@ export async function detectSystemForFiles(
       // MAME neogeo.zip also carries the AES ROMs (neo-epo.bin/neo-po.bin), so
       // the MVS-only sfix/sm1 pair has to win over the AES markers.
       if (biosNames.includes('sfix.sfix') && biosNames.includes('sm1.sm1')) {
-        return biosNames.includes('uni-bios_4_0.rom') ? 'uni' : 'mvs';
+        return hasUniBios ? 'uni' : 'mvs';
       }
       if (biosNames.includes('neo-epo.bin') || biosNames.includes('neo-po.bin')) return 'aes';
       return isCdSystem(current) ? 'uni' : null;
@@ -470,7 +472,7 @@ export async function detectSystemForFiles(
 
   if (biosNames.length) {
     if (biosNames.includes('sfix.sfix') && biosNames.includes('sm1.sm1')) {
-      return biosNames.includes('uni-bios_4_0.rom') ? 'uni' : 'mvs';
+      return hasUniBios ? 'uni' : 'mvs';
     }
     if (biosNames.includes('neo-epo.bin') || biosNames.includes('neo-po.bin')) return 'aes';
     if (hasFrontTop) return 'cdf';

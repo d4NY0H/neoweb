@@ -37,7 +37,10 @@ import {
   watchConsole,
 } from './helpers.mjs';
 import { APP_VERSION, GEOLITH_VERSION } from '../../src/version.ts';
-import { SYSTEM_BIOS_HINTS } from '../../src/engine-types.ts';
+import { biosHint } from '../../src/player/bios-members.ts';
+
+/** The US-region hint per system, the landing default. */
+const hintFor = (system) => biosHint(system, 'us');
 
 let browser;
 let context;
@@ -435,7 +438,8 @@ test('a disc image on a manually chosen cartridge system marks the system field'
     return ['cdf', 'cdt', 'cdz', 'cdu'].includes(value);
   });
 
-  await page.selectOption('#system-select', 'aes');
+  // MVS: the synthetic set carries the US MVS BIOS member (sp-u2.sp1).
+  await page.selectOption('#system-select', 'mvs');
   await page.waitForFunction(
     (note) => document.querySelector('#disc-note')?.textContent === note,
     DISC_SYSTEM_NOTE,
@@ -649,7 +653,7 @@ test('a CD BIOS error clears when the system switches back to a cartridge', asyn
     null,
   );
 
-  await page.selectOption('#system-select', 'aes');
+  await page.selectOption('#system-select', 'mvs');
   await waitForStatus(page, 'bios', { tone: 'ok' });
   assert.doesNotMatch(await statusText(page, 'bios'), /BIOS member\(s\)/);
   assert.equal(
@@ -731,16 +735,17 @@ test('switching Hardware shows the matching BIOS archive and members', async () 
     await page.waitForFunction(
       (expected) =>
         document.querySelector('[data-bios-hint]')?.textContent === expected,
-      `BIOS expected: ${SYSTEM_BIOS_HINTS[system]}.`,
+      `BIOS expected: ${hintFor(system)}.`,
     );
     assert.equal(
       await hint.textContent(),
-      `BIOS expected: ${SYSTEM_BIOS_HINTS[system]}.`,
+      `BIOS expected: ${hintFor(system)}.`,
     );
   }
 
-  // The Universe BIOS must warn about the version on the page, not only in the
-  // unit test.
+  // The Universe BIOS takes any version; the page says so, not only the unit
+  // test.
   await page.selectOption('#system-select', 'uni');
-  assert.match(await hint.textContent(), /other versions are not supported/);
+  assert.match(await hint.textContent(), /uni-bios_\*\.rom, any version; the newest is used/);
+  assert.doesNotMatch(await hint.textContent(), /not supported|4\.0/);
 });

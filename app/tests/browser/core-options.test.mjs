@@ -215,7 +215,7 @@ test('fast CD loading is always visible and adjustable across cartridge and CD s
   });
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
-    '{"version":1,"cdSkipLoading":true,"overclock":false}',
+    '{"version":1,"cdSkipLoading":true,"overclock":false,"region":"us"}',
   );
 
   // Switching to a CD system keeps the stored preference and adjustment.
@@ -245,7 +245,7 @@ test('fast CD loading is always visible and adjustable across cartridge and CD s
   });
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
-    '{"version":1,"cdSkipLoading":true,"overclock":false}',
+    '{"version":1,"cdSkipLoading":true,"overclock":false,"region":"us"}',
   );
 
   // A click on the cartridge system still toggles and persists.
@@ -256,7 +256,7 @@ test('fast CD loading is always visible and adjustable across cartridge and CD s
   });
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
-    '{"version":1,"cdSkipLoading":false,"overclock":false}',
+    '{"version":1,"cdSkipLoading":false,"overclock":false,"region":"us"}',
   );
 });
 
@@ -269,7 +269,7 @@ test('core options persist in localStorage and restore after reload', async () =
 
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
-    '{"version":1,"cdSkipLoading":true,"overclock":true}',
+    '{"version":1,"cdSkipLoading":true,"overclock":true,"region":"us"}',
   );
 
   await page.reload();
@@ -407,7 +407,7 @@ test('Core options group headings match the Hardware label typography', async ()
 
   assert.deepEqual(
     typography.headings.map((heading) => heading.text),
-    ['CD', 'Hacks'],
+    ['CD', 'Hacks', 'Region'],
   );
   for (const heading of typography.headings) {
     assert.deepEqual(
@@ -446,7 +446,7 @@ test('worker init receives effective core options and stats agree', async () => 
   });
   assert.equal(
     await page.evaluate(() => localStorage.getItem('neoweb.coreOptions')),
-    '{"version":1,"cdSkipLoading":true,"overclock":true}',
+    '{"version":1,"cdSkipLoading":true,"overclock":true,"region":"us"}',
   );
   await chooseSyntheticCartridge({ uni: true });
   // Auto-detect may choose uni from the BIOS members; pin it explicitly so the

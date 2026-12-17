@@ -11,13 +11,18 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
+import { fingerprint } from '../../src/player/save-state.ts';
 import { APP_VERSION, GEOLITH_VERSION } from '../../src/version.ts';
 import {
   baseUrl,
   launchChromium,
   makeCartridgeBiosZip,
   makeNeoCartridge,
+  makeZip,
   newPage,
   payload,
   waitForPlayerRunning,
@@ -150,11 +155,48 @@ function readMetas() {
         coreVersion: meta.coreVersion,
         appVersion: meta.appVersion,
         savedAt: meta.savedAt,
+        ...('region' in meta ? { region: meta.region } : {}),
+        ...('uniBios' in meta ? { uniBios: meta.uniBios } : {}),
       }));
     } finally {
       db.close();
     }
   });
+}
+
+/** Set (or with `undefined` delete) one field in both stores of a record. */
+async function rewriteField(fingerprint, field, value) {
+  await page.evaluate(
+    async ({ fingerprint, field, value, remove }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('neoweb-states');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(['states', 'meta'], 'readwrite');
+          for (const name of ['states', 'meta']) {
+            const store = transaction.objectStore(name);
+            const get = store.get(fingerprint);
+            get.onsuccess = () => {
+              const record = get.result;
+              if (remove) delete record[field];
+              else record[field] = value;
+              store.put(record);
+            };
+            get.onerror = () => reject(get.error);
+          }
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    },
+    { fingerprint, field, value: value ?? null, remove: value === undefined },
+  );
 }
 
 /** All quick-save records, without the state bytes. */
@@ -303,6 +345,8 @@ test('Save writes one record and Load replays it without an error', async () => 
     coreVersion: GEOLITH_VERSION,
     appVersion: APP_VERSION,
     savedAt: record.savedAt,
+    // The region the core ran; no Universe BIOS version on MVS.
+    region: 'us',
   });
 
   // The reopened menu sees the new record: Load is enabled and the hint gone.
@@ -883,4 +927,300 @@ test('the Session reset action is labelled Reset game and still closes the menu'
   // Reset is unchanged: it closes the menu and resumes the game.
   await activateAndClose('reset');
   assert.equal(await status(), 'RUNNING');
+});
+
+/** A zero-filled cartridge BIOS set with the given main BIOS members. */
+function makeBiosSet(members) {
+  return makeZip([
+    ...members.map((name) => [name, Buffer.alloc(0x20000)]),
+    ['000-lo.lo', Buffer.alloc(0x10000)],
+    ['sfix.sfix', Buffer.alloc(0x20000)],
+    ['sm1.sm1', Buffer.alloc(0x20000)],
+  ]);
+}
+
+async function bootWith({ system, region = null, bios }) {
+  await page.goto(`${baseUrl}/`);
+  await page.locator('#system-select').selectOption(system);
+  if (region) {
+    await page.locator('details[data-core-options] summary').click();
+    await page.locator('[data-core-region]').selectOption(region);
+  }
+  await page.setInputFiles('[data-input="rom"]', [
+    payload('synthetic.neo', makeNeoCartridge()),
+  ]);
+  await page.setInputFiles('[data-input="bios"]', [payload('neogeo.zip', bios)]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+  await bootToPlayer();
+}
+
+test('each region keeps its own save; a USA save keeps the pre-region key', async () => {
+  const bios = makeBiosSet(['sp-u2.sp1', 'japan-j3.bin']);
+  await bootWith({ system: 'mvs', region: 'us', bios });
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+
+  await bootWith({ system: 'mvs', region: 'jp', bios });
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+
+  const metas = await readMetas();
+  assert.equal(metas.length, 2);
+  const us = metas.find((meta) => meta.region === 'us');
+  const jp = metas.find((meta) => meta.region === 'jp');
+  assert.ok(us && jp, JSON.stringify(metas));
+  // USA keys have no region entry: the key format from before regions.
+  assert.doesNotMatch(us.fingerprint, /region:/);
+  assert.match(jp.fingerprint, /"region:jp"/);
+  assert.equal('uniBios' in us, false);
+
+  // The Japan save loads in Japan.
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+});
+
+// The Universe BIOS key holds the files' names, sizes and mtimes, so these
+// tests pick real files from disk: a buffer payload gets a fresh mtime on
+// every pick and would never find its own save again.
+let uniDir;
+
+async function uniFile(name, bytes) {
+  uniDir ??= await mkdtemp(path.join(tmpdir(), 'neoweb-uni-'));
+  const file = path.join(uniDir, name);
+  await writeFile(file, bytes);
+  // A fixed mtime per name, like a ROM set that sits unchanged on disk.
+  const mtime = new Date(Date.UTC(2020, 0, 1 + name.length));
+  await utimes(file, mtime, mtime);
+  return file;
+}
+
+after(async () => {
+  if (uniDir) await rm(uniDir, { recursive: true, force: true });
+});
+
+/** Boot the synthetic cartridge on the Universe BIOS with a BIOS zip on disk. */
+async function bootUni(biosZipPath) {
+  await page.goto(`${baseUrl}/`);
+  await page.locator('#system-select').selectOption('uni');
+  await page.setInputFiles('[data-input="rom"]', [
+    await uniFile('synthetic.neo', makeNeoCartridge()),
+  ]);
+  await page.setInputFiles('[data-input="bios"]', [biosZipPath]);
+  await waitForStatus(page, 'rom', { tone: 'ok' });
+  await waitForStatus(page, 'bios', { tone: 'ok' });
+  await bootToPlayer();
+}
+
+/** Two neogeo.zip files with different Universe BIOS versions (and sizes). */
+async function uniBiosZips() {
+  return {
+    v33: await uniFile(
+      'neogeo-33.zip',
+      makeBiosSet(['uni-bios_3_0.rom', 'uni-bios_3_3.rom']),
+    ),
+    v40: await uniFile('neogeo-40.zip', makeBiosSet(['uni-bios_4_0.rom'])),
+  };
+}
+
+/** The key the app used before it left the BIOS file out of uni keys. */
+async function legacyUniKey(key, biosZipPath) {
+  const [system, digest, ...rows] = JSON.parse(key);
+  const files = rows.map((row) => {
+    const [role, name, size, lastModified] = JSON.parse(row);
+    return { role, name, size, lastModified };
+  });
+  const info = await stat(biosZipPath);
+  files.push({
+    role: 'bios',
+    name: path.basename(biosZipPath),
+    size: info.size,
+    lastModified: Math.trunc(info.mtimeMs),
+  });
+  return fingerprint(system, files, digest);
+}
+
+/**
+ * Copy a record to another key in both stores (`move` deletes the original),
+ * setting fields from `changes`; a null value deletes the field.
+ */
+async function copyRecord(from, to, changes = {}, { move = false } = {}) {
+  await page.evaluate(
+    async ({ from, to, changes, move }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('neoweb-states');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(['states', 'meta'], 'readwrite');
+          for (const name of ['states', 'meta']) {
+            const store = transaction.objectStore(name);
+            const get = store.get(from);
+            get.onsuccess = () => {
+              const record = { ...get.result, fingerprint: to };
+              for (const [field, value] of Object.entries(changes)) {
+                if (value === null) delete record[field];
+                else record[field] = value;
+              }
+              store.put(record);
+              if (move) store.delete(from);
+            };
+            get.onerror = () => reject(get.error);
+          }
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    },
+    { from, to, changes, move },
+  );
+}
+
+test('a Universe BIOS save follows the game to another Universe BIOS version, with a notice', async () => {
+  const zips = await uniBiosZips();
+  await bootUni(zips.v33);
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const [saved] = await readMetas();
+  assert.equal(saved.uniBios, '3.3');
+  assert.equal(saved.region, 'us');
+  // No BIOS file in the key: only the game file row.
+  assert.doesNotMatch(saved.fingerprint, /neogeo/);
+  assert.match(saved.fingerprint, /synthetic\.neo/);
+
+  // Same version: a plain confirmation.
+  await waitForToastHidden();
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+
+  // Another neogeo.zip with a newer Universe BIOS finds the same save; it
+  // loads, keeps running and says which version wrote it.
+  await bootUni(zips.v40);
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('saved with Universe BIOS 3.3; this game now runs 4.0');
+  assert.equal(await status(), 'RUNNING');
+  await waitForToastHidden();
+
+  // Saving under 4.0 replaces the record instead of adding one.
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const metas = await readMetas();
+  assert.equal(metas.length, 1);
+  assert.equal(metas[0].fingerprint, saved.fingerprint);
+  assert.equal(metas[0].uniBios, '4.0');
+  await waitForToastHidden();
+
+  // And back to 3.3: the notice names 4.0 now.
+  await bootUni(zips.v33);
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('saved with Universe BIOS 4.0; this game now runs 3.3');
+});
+
+test('a Universe BIOS save under the old key (with the BIOS file) still loads and is replaced on save', async () => {
+  const zips = await uniBiosZips();
+  await bootUni(zips.v33);
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const [saved] = await readMetas();
+  const legacy = await legacyUniKey(saved.fingerprint, zips.v33);
+  assert.notEqual(legacy, saved.fingerprint);
+  // As a release before this change stored it: the old key, no version field.
+  await copyRecord(saved.fingerprint, legacy, { uniBios: null }, { move: true });
+  assert.deepEqual(
+    (await readMetas()).map((meta) => meta.fingerprint),
+    [legacy],
+  );
+  await waitForToastHidden();
+
+  // Another four games fill the store up to the cap together with the old
+  // save, all older than it.
+  const others = [1, 2, 3, 4].map((n) => ({
+    fingerprint: `other-${n}`,
+    label: `other ${n}`,
+    system: 'mvs',
+    coreVersion: GEOLITH_VERSION,
+    appVersion: APP_VERSION,
+    savedAt: n,
+    bytes: [n],
+  }));
+  await seedRecords(others);
+
+  // A fresh boot finds the old save through the fallback.
+  await bootUni(zips.v33);
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.doesNotMatch(
+    (await page.locator('[data-toast]').textContent()) ?? '',
+    /Universe BIOS/,
+  );
+  await waitForToastHidden();
+
+  // Saving writes the new key and drops the old one in the same step, so no
+  // other game is evicted for a stale duplicate.
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const keys = (await readMetas()).map((meta) => meta.fingerprint).sort();
+  assert.deepEqual(
+    keys,
+    [saved.fingerprint, 'other-1', 'other-2', 'other-3', 'other-4'].sort(),
+  );
+  assert.equal((await readRecords()).length, 5);
+});
+
+test('with saves under both Universe BIOS keys the newer one loads', async () => {
+  const zips = await uniBiosZips();
+  await bootUni(zips.v33);
+  await openMenu();
+  await activateAndClose('state-save');
+  await waitForToast('State saved');
+  const [saved] = await readMetas();
+  const legacy = await legacyUniKey(saved.fingerprint, zips.v33);
+  // An older copy under the old key, tagged 4.0 so the toast shows which
+  // record was loaded.
+  await copyRecord(saved.fingerprint, legacy, {
+    uniBios: '4.0',
+    savedAt: saved.savedAt - 1000,
+  });
+  await waitForToastHidden();
+
+  // The current key is newer: it wins (no notice).
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.doesNotMatch(
+    (await page.locator('[data-toast]').textContent()) ?? '',
+    /Universe BIOS/,
+  );
+  await waitForToastHidden();
+
+  // The old key is newer: it wins.
+  await rewriteField(legacy, 'savedAt', saved.savedAt + 1000);
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('saved with Universe BIOS 4.0; this game now runs 3.3');
+  // Reading never deletes: both records are still there.
+  assert.equal((await readMetas()).length, 2);
 });
