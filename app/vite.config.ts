@@ -64,10 +64,10 @@ const isolationHeadersPlugin = (): Plugin => {
  * browser would still take from the 10-minute cache. Version those imports
  * in the built copy; `public/engine/` itself stays untouched.
  */
-const versionedEngineImportsPlugin = (): Plugin => {
+const shippedEngineModulesPlugin = (): Plugin => {
   let engineDir = '';
   return {
-    name: 'neoweb-versioned-engine-imports',
+    name: 'neoweb-shipped-engine-modules',
     apply: 'build',
     async configResolved(config) {
       const path = await nodeModule<{ resolve(...parts: string[]): string }>('node:path');
@@ -83,8 +83,8 @@ const versionedEngineImportsPlugin = (): Plugin => {
         if (!/^geolith\.[a-z]+\.js$/.test(name)) continue;
         const file = `${engineDir}/${name}`;
         const source = await fs.readFile(file, 'utf8');
-        const versioned = versionEngineImports(source, APP_VERSION);
-        if (versioned !== source) await fs.writeFile(file, versioned);
+        const shipped = versionEngineImports(source, APP_VERSION);
+        if (shipped !== source) await fs.writeFile(file, shipped);
       }
     },
   };
@@ -99,7 +99,7 @@ async function nodeModule<T>(specifier: string): Promise<T> {
 }
 
 export default defineConfig({
-  plugins: [isolationHeadersPlugin(), versionedEngineImportsPlugin()],
+  plugins: [isolationHeadersPlugin(), shippedEngineModulesPlugin()],
   // Relative base so the built shell also works when deployed in a subdirectory
   // (e.g. GitHub Pages project pages).
   base: './',

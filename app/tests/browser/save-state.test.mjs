@@ -332,6 +332,47 @@ test('Save writes one record and Load replays it without an error', async () => 
   assert.equal(await status(), 'RUNNING');
   // The menu is still closed after the request settled.
   assert.equal(await page.locator('[data-menu]').isVisible(), false);
+
+  // The worker path transfers the bytes read from IndexedDB instead of
+  // copying them (a CD state is ~7.8 MB): no large slice() on the main thread,
+  // the posted buffer is the transferred one, and it is detached afterwards.
+  // The stored record stays intact, so a second Load works as well.
+  const savedBytes = (await readRecords())[0].bytes;
+  await page.evaluate(() => {
+    const probe = { bigSlices: 0, posts: [] };
+    globalThis.__neowebLoadProbe = probe;
+    const slice = Uint8Array.prototype.slice;
+    Uint8Array.prototype.slice = function (...args) {
+      if (this.byteLength > 100_000) probe.bigSlices++;
+      return slice.apply(this, args);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message?.type === 'state-load') {
+        const sent = message.data;
+        const entry = {
+          bytes: sent.byteLength,
+          transferred: Array.isArray(transfer) && transfer[0] === sent.buffer,
+        };
+        post.call(this, message, transfer);
+        entry.detachedAfter = sent.byteLength === 0;
+        probe.posts.push(entry);
+        return;
+      }
+      return post.call(this, message, transfer);
+    };
+  });
+  await waitForToastHidden();
+  await openMenu();
+  await waitForLoadEnabled();
+  await activateAndClose('state-load');
+  await waitForToast('State loaded');
+  assert.equal(await status(), 'RUNNING');
+  assert.deepEqual(await page.evaluate(() => globalThis.__neowebLoadProbe), {
+    bigSlices: 0,
+    posts: [{ bytes: savedBytes, transferred: true, detachedAfter: true }],
+  });
+  assert.equal((await readRecords())[0].bytes, savedBytes);
 });
 
 test('Load is disabled when this game has no save', async () => {

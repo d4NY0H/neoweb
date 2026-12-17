@@ -152,9 +152,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           <p class="overlay-kicker">neoweb</p>
           <h2 class="overlay-title" data-overlay-title>Loading engine…</h2>
           <p class="overlay-detail" data-overlay-detail>Reading the ROM and BIOS locally.</p>
-          <div class="overlay-progress" data-overlay-progress hidden>
-            <div class="overlay-progress-fill" data-overlay-progress-fill></div>
-          </div>
           <div class="overlay-actions" data-overlay-actions hidden>
             <button type="button" class="btn btn-primary" data-audio-action="resume" hidden>Resume audio</button>
             <button type="button" class="btn btn-secondary" data-audio-action="continue" hidden>Continue without sound</button>
@@ -231,8 +228,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   const overlayTitle = query<HTMLHeadingElement>('[data-overlay-title]');
   const overlayDetail = query<HTMLParagraphElement>('[data-overlay-detail]');
   const overlayActions = query<HTMLDivElement>('[data-overlay-actions]');
-  const overlayProgress = query<HTMLDivElement>('[data-overlay-progress]');
-  const overlayProgressFill = query<HTMLDivElement>('[data-overlay-progress-fill]');
   const overlayCard = query<HTMLDivElement>('[data-overlay-card]');
   const overlayBackAction = query<HTMLButtonElement>('[data-overlay-back]');
   const audioResumeAction = query<HTMLButtonElement>('[data-audio-action="resume"]');
@@ -907,15 +902,6 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
   };
   degradedLayout.addEventListener('change', showDegradedNotice);
 
-  function setProgress(ratio: number | null): void {
-    if (ratio === null) {
-      overlayProgress.hidden = true;
-      return;
-    }
-    overlayProgress.hidden = false;
-    overlayProgressFill.style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
-  }
-
   function setOverlay(mode: OverlayMode, title?: string, detail?: string): void {
     const audio = mode === 'audio';
     overlay.dataset.state = mode;
@@ -1089,25 +1075,7 @@ export function renderPlayer(root: HTMLElement, state: AppState): () => void {
           renderFps();
         }
         return;
-      case 'progress': {
-        const done = typeof event.done === 'number' ? event.done : 0;
-        const total = typeof event.total === 'number' ? event.total : 0;
-        const ratio = total > 0 ? Math.min(1, done / total) : 0;
-        if (ratio >= 1) {
-          setOverlay('loading', 'Starting emulation…', 'Booting the Neo Geo BIOS.');
-          setProgress(null);
-          return;
-        }
-        const detail =
-          event.mode === 'deflate'
-            ? `Inflating disc image — ${Math.floor(ratio * 100)}% (${formatBytes(done)} of ${formatBytes(total)}).`
-            : `Unpacking disc image — ${Math.floor(ratio * 100)}% (${formatBytes(done)} of ${formatBytes(total)}).`;
-        setOverlay('loading', 'Preparing disc image…', detail);
-        setProgress(ratio);
-        return;
-      }
       case 'ready':
-        setProgress(null);
         setOverlay('hidden');
         positionScanlines();
         showDegradedNotice();

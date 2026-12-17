@@ -6,7 +6,7 @@
     "lib": ["ES2022", "DOM"],
     "declaration": true,
     "declarationMap": true,
-    "sourceMap": true,
+    "sourceMap": false,
     "outDir": "dist/geolith",
     "rootDir": "src",
     "strict": true,

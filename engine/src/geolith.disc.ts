@@ -457,7 +457,6 @@ async function writeStreamToFs(
   fs: EmscriptenFS,
   path: string,
   stream: ReadableStream<Uint8Array>,
-  onBytes?: (count: number) => void,
 ): Promise<void> {
   const handle = fs.open(path, 'w');
   const reader = stream.getReader();
@@ -467,7 +466,6 @@ async function writeStreamToFs(
       if (done) break;
       if (value && value.byteLength) {
         fs.write(handle, value, 0, value.byteLength);
-        onBytes?.(value.byteLength);
       }
     }
   } finally {
@@ -475,13 +473,6 @@ async function writeStreamToFs(
     fs.close(handle);
   }
 }
-
-/** Progress sink: bytes written of a known total, plus the compression used. */
-export type DiscProgress = (
-  done: number,
-  total: number,
-  mode: 'store' | 'deflate' | 'mixed',
-) => void;
 
 /**
  * Extract a `disc.zip` (or any zip of `.cue`/`.bin`/`.iso`) into the Emscripten
@@ -496,7 +487,6 @@ export async function extractDiscZipToFs(
   fs: EmscriptenFS,
   zip: Uint8Array,
   dir = '/disc',
-  onProgress?: DiscProgress,
 ): Promise<string[]> {
   const entries = readZipEntries(zip);
   const files = entries.filter(
@@ -505,34 +495,11 @@ export async function extractDiscZipToFs(
   if (!files.length) throw new ZipFormatError('zip: archive contains no files');
 
   mkdirp(fs, dir);
-  const total = files.reduce((sum, entry) => sum + entry.uncompressedSize, 0);
-  let done = 0;
-  let lastReport = 0;
-  let mode: 'store' | 'deflate' | 'mixed' | null = null;
-  const noteMode = (entry: ZipEntry): void => {
-    if (entry.method !== METHOD_STORE && entry.method !== METHOD_DEFLATE) return;
-    const entryMode = entry.method === METHOD_STORE ? 'store' : 'deflate';
-    mode = mode === null || mode === entryMode ? entryMode : 'mixed';
-  };
-  const progress = (count: number): void => {
-    done += count;
-    if (!onProgress) return;
-    // Report at most ~100 times, so even a 763 MB image updates smoothly
-    // without flooding the UI thread.
-    const step = Math.max(4 << 20, total / 100);
-    if (done - lastReport >= step || done >= total) {
-      lastReport = done;
-      onProgress(done, total, mode ?? 'store');
-    }
-  };
-  if (onProgress) onProgress(0, total, 'store');
-
   const written: string[] = [];
   for (const entry of files) {
     const name = basename(entry.name);
     if (!name) continue;
     const path = `${dir}/${name}`;
-    noteMode(entry);
     if (/\.cue$/i.test(name)) {
       // Small text file: decode, normalise (basenames + relative indexes) and
       // write the result instead of the original bytes.
@@ -540,9 +507,8 @@ export async function extractDiscZipToFs(
       const text = new TextDecoder('utf-8').decode(raw);
       const rewritten = new TextEncoder().encode(normalizeCueSheet(text));
       writeBytesToFs(fs, path, rewritten);
-      progress(raw.byteLength);
     } else {
-      await writeStreamToFs(fs, path, zipEntryStream(zip, entry), progress);
+      await writeStreamToFs(fs, path, zipEntryStream(zip, entry));
     }
     written.push(name);
   }

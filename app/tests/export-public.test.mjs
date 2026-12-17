@@ -63,6 +63,7 @@ function createRepo() {
   write(path.join(dir, '.gitignore'), 'node_modules/\n.tmp/\n');
   write(path.join(dir, 'package.json'), '{}\n');
   write(path.join(dir, 'README.md'), 'readme\n');
+  write(path.join(dir, 'CHANGELOG.md'), 'notes\n');
   write(path.join(dir, 'app/src/main.ts'), 'export const committed = 1;\n');
   write(path.join(dir, 'engine/sdk.ts'), 'export {};\n');
   write(path.join(dir, 'docs/DEVELOPMENT.md'), 'private docs\n');
@@ -126,6 +127,7 @@ toolsTest('export copies HEAD only and never untracked files', () => {
   const exported = path.join(repo, '.tmp/public/repo');
   assert.deepEqual(listFiles(exported), [
     '.gitignore',
+    'CHANGELOG.md',
     'README.md',
     'app/src/main.ts',
     'engine/sdk.ts',

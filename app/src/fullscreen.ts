@@ -9,13 +9,11 @@ const PSEUDO_FULLSCREEN_CLASS = 'pseudo-fullscreen';
 
 type FullscreenCapableElement = HTMLElement & {
   webkitRequestFullscreen?: () => Promise<void> | void;
-  msRequestFullscreen?: () => Promise<void> | void;
 };
 
 type FullscreenCapableDocument = Document & {
   webkitFullscreenElement?: Element | null;
   webkitExitFullscreen?: () => Promise<void> | void;
-  msExitFullscreen?: () => Promise<void> | void;
 };
 
 type FullscreenListener = (fullscreen: boolean) => void;
@@ -79,8 +77,7 @@ export function enterFullscreen(element: HTMLElement): void {
   const target = element as FullscreenCapableElement;
   const request =
     target.requestFullscreen?.bind(target) ??
-    target.webkitRequestFullscreen?.bind(target) ??
-    target.msRequestFullscreen?.bind(target);
+    target.webkitRequestFullscreen?.bind(target);
 
   if (!request) {
     console.warn(
@@ -127,8 +124,7 @@ export function exitFullscreen(): void {
 
   const exit =
     doc.exitFullscreen?.bind(doc) ??
-    doc.webkitExitFullscreen?.bind(doc) ??
-    doc.msExitFullscreen?.bind(doc);
+    doc.webkitExitFullscreen?.bind(doc);
   if (!exit) {
     notify();
     return;

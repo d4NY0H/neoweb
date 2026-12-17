@@ -60,7 +60,10 @@ afterEach(async () => {
   context = undefined;
 });
 
-/** A mutable 17-button standard pad at `navigator.getGamepads()[0]`. */
+/**
+ * A mutable 17-button standard pad at `navigator.getGamepads()[0]`. A test may
+ * replace `window.__padList` to move it or to add controllers.
+ */
 async function installSyntheticPad(target) {
   await target.addInitScript(() => {
     const buttons = Array.from({ length: 17 }, () => ({
@@ -79,8 +82,9 @@ async function installSyntheticPad(target) {
     };
     Object.defineProperty(navigator, 'getGamepads', {
       configurable: true,
-      value: () => [pad],
+      value: () => window.__padList.slice(),
     });
+    window.__padList = [pad];
     window.__pad = {
       press(index) {
         buttons[index].pressed = true;
@@ -574,4 +578,197 @@ test('arrow keys move focus inside the menu and Enter activates', async () => {
   await page.keyboard.press('Escape');
   await waitForMenuClosed();
   assert.equal(await playerStatus(), 'RUNNING');
+});
+
+/** A second controller the test mutates through `window.__second`. */
+function createSecondPad() {
+  return page.evaluate(() => {
+    window.__second = {
+      id: 'Second synthetic pad (STANDARD GAMEPAD)',
+      index: 1,
+      connected: true,
+      mapping: 'standard',
+      timestamp: 0,
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+      axes: [0, 0, 0, 0],
+    };
+  });
+}
+
+function secondButton(button, pressed) {
+  return page.evaluate(
+    ({ button, pressed }) => {
+      window.__second.buttons[button].pressed = pressed;
+    },
+    { button, pressed },
+  );
+}
+
+/** Wait until the last gamepad message carries exactly these masks. */
+function waitForMasks(masks) {
+  return page.waitForFunction(
+    (expected) => {
+      const last = window.__workerMessages
+        .filter((message) => message.type === 'gamepad')
+        .at(-1);
+      return last?.masks.join(',') === expected;
+    },
+    masks.join(','),
+    { timeout: 3000 },
+  );
+}
+
+test('a lone controller on browser index 2 is player 1 and opens the menu', async () => {
+  await boot();
+  await page.evaluate(() => {
+    window.__padList = [null, null, window.__padList[0]];
+  });
+  await clearMessages();
+  await padDown(A);
+  await waitForMasks([0x10, 0, 0, 0]);
+  await padUp(A);
+  await waitForMasks([0, 0, 0, 0]);
+
+  await padDown(START);
+  await padDown(SELECT);
+  await waitForMenuOpen();
+});
+
+test('player 2 keeps its slot when player 1 disconnects', async () => {
+  await boot();
+  await createSecondPad();
+  await page.evaluate(() => {
+    window.__padList = [window.__padList[0], window.__second];
+  });
+  await secondButton(A, true);
+  await waitForMasks([0, 0x10, 0, 0]);
+  await secondButton(A, false);
+  await waitForMasks([0, 0, 0, 0]);
+
+  await page.evaluate(() => {
+    window.__padList = [null, window.__second];
+  });
+  await clearMessages();
+  await secondButton(A, true);
+  await waitForMasks([0, 0x10, 0, 0]);
+  await secondButton(A, false);
+
+  // Still player 2 in game, and its combo opens the menu.
+  await secondButton(START, true);
+  await secondButton(SELECT, true);
+  await waitForMenuOpen();
+  await secondButton(START, false);
+  await secondButton(SELECT, false);
+  await waitForFocusIndex(RESUME);
+  await secondButton(B, true);
+  await waitForMenuClosed();
+});
+
+/** Boot with the second controller connected as player 2. */
+async function bootWithSecondPad() {
+  await boot();
+  await createSecondPad();
+  await page.evaluate(() => {
+    window.__padList = [window.__padList[0], window.__second];
+  });
+  await secondButton(A, true);
+  await waitForMasks([0, 0x10, 0, 0]);
+  await secondButton(A, false);
+  await waitForMasks([0, 0, 0, 0]);
+}
+
+function isMenuOpen() {
+  return page.evaluate(() => window.__neoweb.isMenuOpen());
+}
+
+test('Start and Select split across two controllers are not the combo', async () => {
+  await bootWithSecondPad();
+  await clearMessages();
+  await padDown(START);
+  await secondButton(SELECT, true);
+  // Both bits reach the game: neither pad holds the combo.
+  await waitForMasks([0x100, 0x200, 0, 0]);
+  await page.waitForTimeout(800);
+  assert.equal(await isMenuOpen(), false);
+});
+
+test('player 2 opens the menu, both controllers drive it, nothing leaks on close', async () => {
+  await bootWithSecondPad();
+  await clearMessages();
+  await padDown(START);
+  await waitForMasks([0x100, 0, 0, 0]);
+  await secondButton(START, true);
+  await secondButton(SELECT, true);
+  await waitForMenuOpen();
+  await waitForFocusIndex(RESUME);
+  const combo = await page.evaluate(() =>
+    window.__workerMessages.filter((message) => message.type === 'gamepad'),
+  );
+  // Only the combo pad's Start/Select are suppressed, not player 1's Start.
+  assert.ok(combo.every((message) => message.masks[1] === 0));
+  await padUp(START);
+  await secondButton(START, false);
+  await secondButton(SELECT, false);
+
+  await padDown(UP);
+  await waitForFocusIndex(SCANLINES);
+  await padUp(UP);
+  await secondButton(DOWN, true);
+  await waitForFocusIndex(RESUME);
+  await secondButton(DOWN, false);
+
+  // Player 1 closes while player 2 holds A: the A must not reach the game.
+  await secondButton(A, true);
+  await waitForMenuClosed();
+  await clearMessages();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await pressedInputMessages(), []);
+  await secondButton(A, false);
+  await waitForMasks([0, 0, 0, 0]);
+
+  // Closing with the other pad's combo held does not reopen the menu.
+  await openWithCombo();
+  await releaseCombo();
+  await secondButton(START, true);
+  await secondButton(SELECT, true);
+  await waitForMenuClosed();
+  await page.waitForTimeout(800);
+  assert.equal(await isMenuOpen(), false);
+});
+
+test('buttons already held on a newly connected controller do not fire', async () => {
+  await boot();
+  await createSecondPad();
+  await secondButton(START, true);
+  await secondButton(SELECT, true);
+  await page.evaluate(() => {
+    window.__padList = [window.__padList[0], window.__second];
+  });
+  await page.waitForTimeout(800);
+  assert.equal(await isMenuOpen(), false);
+  await secondButton(START, false);
+  await secondButton(SELECT, false);
+
+  await page.evaluate(() => {
+    window.__padList = [window.__padList[0]];
+  });
+  await page.keyboard.press('Escape');
+  await waitForMenuOpen();
+  await waitForFocusIndex(RESUME);
+  await secondButton(A, true);
+  await secondButton(B, true);
+  await secondButton(UP, true);
+  await page.evaluate(() => {
+    window.__padList = [window.__padList[0], window.__second];
+  });
+  await page.waitForTimeout(600);
+  assert.equal(await isMenuOpen(), true);
+  assert.equal(await focusIndex(), RESUME);
+  // A fresh press on the same pad works.
+  await secondButton(A, false);
+  await secondButton(B, false);
+  await secondButton(UP, false);
+  await page.waitForTimeout(100);
+  await secondButton(B, true);
+  await waitForMenuClosed();
 });

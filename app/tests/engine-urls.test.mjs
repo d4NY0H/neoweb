@@ -53,6 +53,13 @@ test('every relative import of the shipped engine modules gets the version', () 
   );
 });
 
+test('no shipped engine module points at a source map (none is published)', () => {
+  const dir = path.join(repoRoot, 'app/public/engine');
+  for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.js'))) {
+    assert.doesNotMatch(read(`app/public/engine/${name}`), /sourceMappingURL=/, name);
+  }
+});
+
 test('the player and the build use versioned engine URLs', () => {
   const player = read('app/src/views/player.ts');
   for (const file of ['geolith.sdk.js', 'geolith.esm.js', 'geolith.js', 'geolith.wasm']) {

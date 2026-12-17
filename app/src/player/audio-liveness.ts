@@ -30,7 +30,7 @@ const MIN_SAMPLE_GAP_MS = AUDIO_LIVENESS_SAMPLE_MS / 2;
 
 export interface AudioLivenessInput {
   /**
-   * The ring's consumed-frame counter (`Atomics.load(ring.control, 3) >>> 0`).
+   * The ring's consumed-frame counter (`AUDIO_RING.consumed`, read `>>> 0`).
    * Its absolute value is irrelevant; only changes count as progress.
    */
   consumed: number;

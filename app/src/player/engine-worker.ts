@@ -22,69 +22,21 @@ import {
   publishFrame as publishFrameToRing,
   type FrameRing,
 } from './frame-ring';
-
-const CONTROL_WRITE = 0;
-const CONTROL_READ = 1;
-const CONTROL_UNDERRUNS = 2;
-const CONTROL_CONSUMED = 3;
-
-/**
- * Real `AudioContextState` plus WebKit's `interrupted`. The main thread
- * forwards the live state; only `running` produces audio.
- */
-type AudioState = AudioContextState | 'interrupted';
+import { AUDIO_RING } from './ring-layout';
+import type {
+  WorkerAudioState as AudioState,
+  WorkerInitMessage,
+  WorkerReply,
+  WorkerRequest,
+} from './worker-protocol';
 
 const scope = globalThis as unknown as {
-  postMessage(message: unknown, transfer?: Transferable[]): void;
+  postMessage(message: WorkerReply, transfer?: Transferable[]): void;
   addEventListener(
     type: 'message',
-    listener: (event: MessageEvent<WorkerInMessage>) => void,
+    listener: (event: MessageEvent<WorkerRequest>) => void,
   ): void;
 };
-
-type WorkerInMessage =
-  | {
-      type: 'init';
-      canvas: OffscreenCanvas;
-      jsUrl: string;
-      wasmUrl: string;
-      sampleRate: number;
-      ringSab: SharedArrayBuffer;
-      audioState: AudioState;
-      assets: {
-        rom: Uint8Array;
-        bios: Uint8Array;
-        bios2?: Uint8Array;
-      };
-      vfs?: { discPath: string; files: Map<string, Blob> };
-      options: Record<string, unknown>;
-      storageNamespace?: string;
-      /**
-       * `offscreen`: draw into a canvas transferred from the main thread.
-       * `main`: render into a worker-owned OffscreenCanvas and publish frames
-       * through a SharedArrayBuffer ring; the main thread blits them. Used on
-       * WebKit, where a transferred OffscreenCanvas does not always composite.
-       */
-      presentation?: 'offscreen' | 'main';
-      frameSab?: SharedArrayBuffer;
-      /** Present-path hint (`?renderer=`): WebGL2 vs 2D fallback. */
-      renderer?: 'auto' | 'webgl2' | '2d-desync' | '2d';
-    }
-  | { type: 'pad'; port: number; mask: number }
-  | { type: 'sys'; mask: number }
-  | { type: 'key'; code: string; down: boolean }
-  | { type: 'gamepad'; masks: number[]; sys: number }
-  | { type: 'audio-state'; state: AudioState }
-  | { type: 'start' }
-  | { type: 'pause' }
-  | { type: 'resume' }
-  | { type: 'reset' }
-  | { type: 'axis'; dx: number; dy: number }
-  | { type: 'stats-request'; id: number }
-  | { type: 'state-save'; id: number }
-  | { type: 'state-load'; id: number; data: Uint8Array }
-  | { type: 'flush-savedata' }
-  | { type: 'destroy' };
 
 let ringControl: Int32Array | null = null;
 let ringData: Int16Array | null = null;
@@ -95,7 +47,7 @@ let presentedFrames = 0;
 let sampleRate = 48000;
 let audioState: AudioState = 'suspended';
 
-function post(message: unknown, transfer?: Transferable[]): void {
+function post(message: WorkerReply, transfer?: Transferable[]): void {
   scope.postMessage(message, transfer);
 }
 
@@ -109,8 +61,8 @@ function writeRing(chunk: Int16Array): void {
   const frames = chunk.length >> 1;
   if (frames <= 0) return;
   // Unsigned cursors keep the 32-bit wrap harmless; see audio-ring.ts.
-  const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
-  const read = Atomics.load(ringControl, CONTROL_READ) >>> 0;
+  const write = Atomics.load(ringControl, AUDIO_RING.write) >>> 0;
+  const read = Atomics.load(ringControl, AUDIO_RING.read) >>> 0;
   const queued = (write - read) >>> 0;
   if (queued + frames > ringCapacity) return;
   const start = write % ringCapacity;
@@ -125,7 +77,7 @@ function writeRing(chunk: Int16Array): void {
     ringData[dst] = chunk[i * 2] ?? 0;
     ringData[dst + 1] = chunk[i * 2 + 1] ?? 0;
   }
-  Atomics.store(ringControl, CONTROL_WRITE, write + frames);
+  Atomics.store(ringControl, AUDIO_RING.write, write + frames);
 }
 
 /**
@@ -135,8 +87,8 @@ function writeRing(chunk: Int16Array): void {
  */
 function flushRing(): void {
   if (!ringControl) return;
-  const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
-  Atomics.store(ringControl, CONTROL_READ, write);
+  const write = Atomics.load(ringControl, AUDIO_RING.write) >>> 0;
+  Atomics.store(ringControl, AUDIO_RING.read, write);
 }
 
 /**
@@ -186,7 +138,7 @@ class WorkerAudioContext {
     const now = performance.now();
     const elapsed = now - this.lastConsumedAt;
     this.lastConsumedAt = now;
-    const raw = Atomics.load(ringControl, CONTROL_CONSUMED) >>> 0;
+    const raw = Atomics.load(ringControl, AUDIO_RING.consumed) >>> 0;
     const delta = (raw - this.lastConsumedRaw) >>> 0;
     this.lastConsumedRaw = raw;
     // Calls repeat within a tick, where `elapsed` is ~0 and `delta` is at most
@@ -201,14 +153,14 @@ class WorkerAudioContext {
   /** Underruns counted by the worklet in the SAB control block. */
   get underruns(): number {
     if (!ringControl) return 0;
-    return Atomics.load(ringControl, CONTROL_UNDERRUNS);
+    return Atomics.load(ringControl, AUDIO_RING.underruns);
   }
 
   /** Audio queued ahead of the consumer, in milliseconds. */
   get queueMs(): number {
     if (!ringControl) return 0;
-    const write = Atomics.load(ringControl, CONTROL_WRITE) >>> 0;
-    const read = Atomics.load(ringControl, CONTROL_READ) >>> 0;
+    const write = Atomics.load(ringControl, AUDIO_RING.write) >>> 0;
+    const read = Atomics.load(ringControl, AUDIO_RING.read) >>> 0;
     return (((write - read) >>> 0) / sampleRate) * 1000;
   }
 
@@ -271,13 +223,13 @@ function mainPresentationGlobal(): boolean {
   return frameRing !== null;
 }
 
-async function initialize(message: Extract<WorkerInMessage, { type: 'init' }>): Promise<void> {
+async function initialize(message: WorkerInitMessage): Promise<void> {
   if (engine || initializing) return;
   initializing = true;
   sampleRate = message.sampleRate;
   audioState = message.audioState;
-  ringControl = new Int32Array(message.ringSab, 0, 4);
-  ringData = new Int16Array(message.ringSab, 16);
+  ringControl = new Int32Array(message.ringSab, 0, AUDIO_RING.controlWords);
+  ringData = new Int16Array(message.ringSab, AUDIO_RING.controlBytes);
   ringCapacity = ringData.length >> 1;
 
   const mainPresentation = message.presentation === 'main';
@@ -313,7 +265,8 @@ async function initialize(message: Extract<WorkerInMessage, { type: 'init' }>): 
       canvasEl: sdkCanvas as unknown as HTMLCanvasElement,
       assets: message.assets,
       vfs,
-      options: message.options,
+      // The SDK takes an open record; the app's options are a closed interface.
+      options: message.options as Record<string, unknown>,
       persist: 'opfs',
       storageNamespace: message.storageNamespace,
       jsUrl: message.jsUrl,

@@ -3,8 +3,9 @@
  * AudioWorklet on the main thread (consumer). One producer, one consumer;
  * indices are in stereo frames and advanced with Atomics.
  *
- * Layout: [writeFrames, readFrames, underruns, consumedFrames] as Int32, then interleaved
- * Int16 L/R samples. Capacity is two seconds of audio.
+ * Layout: [writeFrames, readFrames, underruns, consumedFrames] as Int32 (named
+ * in `ring-layout.ts`), then interleaved Int16 L/R samples. Capacity is two
+ * seconds of audio.
  *
  * The frame cursors are 32-bit and wrap at 2^32 frames (~24.9 hours at 48 kHz);
  * the old signed comparison broke at 2^31 (~12.4 hours). Every comparison and
@@ -18,9 +19,7 @@ import {
   raceWorkletModuleLoad,
   WorkletModuleTimeoutError,
 } from './worklet-timeout';
-
-const CONTROL_WORDS = 4;
-const CONTROL_BYTES = CONTROL_WORDS * 4;
+import { AUDIO_RING } from './ring-layout';
 
 export const RING_CAPACITY_SECONDS = 2;
 
@@ -38,23 +37,26 @@ export interface AudioRing {
 
 export function createAudioRing(sampleRate: number): AudioRing {
   const capacityFrames = Math.max(4096, Math.round(sampleRate * RING_CAPACITY_SECONDS));
-  const sab = new SharedArrayBuffer(CONTROL_BYTES + capacityFrames * 2 * 2);
+  const sab = new SharedArrayBuffer(AUDIO_RING.controlBytes + capacityFrames * 2 * 2);
   return {
     sab,
-    control: new Int32Array(sab, 0, CONTROL_WORDS),
-    data: new Int16Array(sab, CONTROL_BYTES),
+    control: new Int32Array(sab, 0, AUDIO_RING.controlWords),
+    data: new Int16Array(sab, AUDIO_RING.controlBytes),
     capacityFrames,
     sampleRate,
   };
 }
 
+// The worklet source runs from a Blob and cannot import: the control-word
+// indices are interpolated from AUDIO_RING (tests/ring-layout.test.mjs checks
+// that no literal index is left in it).
 const RING_WORKLET_SOURCE = `
 class NeowebRingSink extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const sab = options.processorOptions.sab;
-    this.control = new Int32Array(sab, 0, 4);
-    this.data = new Int16Array(sab, 16);
+    this.control = new Int32Array(sab, 0, ${AUDIO_RING.controlWords});
+    this.data = new Int16Array(sab, ${AUDIO_RING.controlBytes});
     this.cap = this.data.length >> 1;
     this.hadData = false;
     this.lastRead = 0;
@@ -65,13 +67,13 @@ class NeowebRingSink extends AudioWorkletProcessor {
     const R = out[1] || out[0];
     // Unsigned cursors: the 32-bit wrap is harmless because the queued
     // distance is at most the two-second capacity.
-    const storedRead = Atomics.load(this.control, 1);
+    const storedRead = Atomics.load(this.control, ${AUDIO_RING.read});
     const startRead = storedRead >>> 0;
     // On an audio-state transition the producer moves the read cursor forward
     // (flush). Detect it here so the flushed gap is not misreported as an
     // underrun.
     if (startRead !== this.lastRead) this.hadData = false;
-    const w = Atomics.load(this.control, 0) >>> 0;
+    const w = Atomics.load(this.control, ${AUDIO_RING.write}) >>> 0;
     let r = startRead;
     let avail = (w - startRead) >>> 0;
     if (avail > this.cap) {
@@ -102,10 +104,14 @@ class NeowebRingSink extends AudioWorkletProcessor {
     // producer's forward jump intact: the store only happens if the cursor is
     // still where this quantum started, so a concurrent flush always wins
     // instead of being rewound by a late store.
-    Atomics.compareExchange(this.control, 1, storedRead, r);
+    Atomics.compareExchange(this.control, ${AUDIO_RING.read}, storedRead, r);
     this.lastRead = r;
-    Atomics.store(this.control, 3, Atomics.load(this.control, 3) + consumed);
-    if (starved) Atomics.add(this.control, 2, 1);
+    Atomics.store(
+      this.control,
+      ${AUDIO_RING.consumed},
+      Atomics.load(this.control, ${AUDIO_RING.consumed}) + consumed,
+    );
+    if (starved) Atomics.add(this.control, ${AUDIO_RING.underruns}, 1);
     return true;
   }
 }
@@ -169,7 +175,11 @@ function connectRingSink(context: AudioContext, ring: AudioRing): AudioWorkletNo
  * does the same on resume).
  */
 function flushRing(ring: AudioRing): void {
-  Atomics.store(ring.control, 1, Atomics.load(ring.control, 0));
+  Atomics.store(
+    ring.control,
+    AUDIO_RING.read,
+    Atomics.load(ring.control, AUDIO_RING.write),
+  );
 }
 
 /**

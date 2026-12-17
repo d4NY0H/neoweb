@@ -2,7 +2,7 @@
 
 A Neo Geo AES / MVS / CD emulator that runs entirely in your browser, on phones
 and desktops. Powered by the [Geolith](https://gitlab.com/jgemu/geolith) 0.5.1
-core compiled to WebAssembly. Current release: **neoweb v0.4.13**.
+core compiled to WebAssembly. Current release: **neoweb v0.4.14**.
 
 **Play:** https://d4ny0h.github.io/neoweb/
 
@@ -89,8 +89,13 @@ Touch controls appear on phones and tablets. Gamepads work out of the box.
 
 Service is `9`, test is `F2`. `Esc` or `M` opens the menu, `F` toggles
 fullscreen, `` ` `` shows or hides the touch controls. With the touch controls
-hidden, a double-tap on the picture opens the menu. On a gamepad, Start+Select
-opens the menu; the D-pad or left stick moves the highlight, A activates it, and
+hidden, a double-tap on the picture opens the menu. Controllers become player 1,
+2 and so on in the order the browser first reports them, and keep that number
+until they disconnect. On a gamepad, any controller's Start+Select
+(both on the same controller) opens the menu. Select here is the in-game
+Select, which on a gamepad is the left bumper (L1/LB); the pad's own
+Select/Back button inserts a coin. With the menu open, the D-pad or left stick
+moves the highlight, A activates it, and
 B or Start closes it. In the menu the arrow keys move the highlight the same way
 and Enter or Space activate the focused entry. Disabled entries (Save/Load while
 busy or without a save) are skipped. On MVS and Universe BIOS

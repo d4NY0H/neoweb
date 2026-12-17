@@ -10,6 +10,7 @@
  *   no overlay.
  * - The Irritating Maze aux BIOS failing to load. The core then also unloads
  *   the main BIOS; the old SDK ignored the result and booted anyway.
+ * - A truncated `.neo` file: the shim refuses it before the core parses it.
  * - A worker script that is gone (404), as for a tab opened before a deploy:
  *   the player asks for a reload instead of reporting a crash. A worker that
  *   exists but fails keeps the plain failure.
@@ -185,6 +186,20 @@ for (const engine of ['worker', 'main']) {
     const overlay = await waitForErrorOverlay();
     assert.equal(overlay.title, 'Could not start the emulator');
     assert.match(overlay.detail, /Irritating Maze BIOS \(irrmaze\.zip\) could not be loaded/);
+    assert.equal(overlay.status, 'ERROR');
+  });
+
+  test(`a truncated .neo file fails the boot with a clear message (${engine})`, async () => {
+    // The header lists a 2 MiB P ROM, but the whole file is 1 MiB. The core
+    // used to alias every region into the buffer and read past its end.
+    const rom = makeNeoCartridge();
+    rom.writeUInt32LE(0x200000, 4);
+
+    await page.goto(`${baseUrl}/${query}`);
+    await bootCartridge(rom, [payload('neogeo.zip', makeCartridgeBiosZip())]);
+    const overlay = await waitForErrorOverlay();
+    assert.equal(overlay.title, 'Could not start the emulator');
+    assert.match(overlay.detail, /\.neo file is truncated/);
     assert.equal(overlay.status, 'ERROR');
   });
 }

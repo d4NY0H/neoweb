@@ -37,6 +37,10 @@ LIBCHDR_REF="${LIBCHDR_REF:-72db197125ab29f1ef3bec4066884ec0e10851c8}"
 CHDR_DIR="${BUILD_DIR}/libchdr"
 
 OPT="${GEOLITH_OPT:--O2}"
+# Link-time optimisation across the core, libchdr, geo_cue.o and the shim:
+# about 6-8 % less CPU per frame (Node, Apple M4, 2026-12), +8 KB gzip. Every
+# compile and the link need it. GEOLITH_LTO= (empty) builds without it.
+LTO="${GEOLITH_LTO--flto}"
 
 mkdir -p "${BUILD_DIR}" "${OUT_DIR}"
 
@@ -153,6 +157,7 @@ CHDR_SRCS=(
 
 CFLAGS=(
     "${OPT}"
+    ${LTO:+"${LTO}"}
     -std=c11
     # Absolute checkout paths leak into __FILE__ (0.5.1 embedded libchdr's
     # dr_flac.h path), so the same sources built at different paths produced
@@ -182,6 +187,7 @@ EXPORTED_FUNCS='_malloc,_free'
 
 LDFLAGS=(
     "${OPT}"
+    ${LTO:+"${LTO}"}
     --no-entry
     -sMODULARIZE=1
     -sEXPORT_NAME=createGeolithModule

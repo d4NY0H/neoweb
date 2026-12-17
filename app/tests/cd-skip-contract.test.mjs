@@ -277,7 +277,7 @@ test('fast-forward renders every frame, ends on first sound or idle-30 and leave
   // reports it with one error event.
   assert.match(abortBody, /if \(coreFault\) return;/);
   assert.match(abortBody, /hostCancelRaf\(rafId\);/);
-  assert.match(abortBody, /clearTimeout\(skipPumpTimer\);/);
+  assert.match(abortBody, /cancelCdSkipPump\(\);/);
   assert.match(abortBody, /clearInterval\(persistTimer\);/);
   assert.match(abortBody, /emit\(\{ type: 'error', error: coreFault \}\);/);
   assert.match(sdk, /failCore\(error, 'CD fast-forward pump'\);/);
@@ -293,7 +293,7 @@ test('SDK keeps idle/slice, lifecycle cleanup, stats and silence pacing', () => 
   assert.equal((sdk.match(/resetCdSkip\(\);/g) ?? []).length, 3);
   const loadBody = sdk.slice(
     sdk.indexOf('async loadState('),
-    sdk.indexOf('async screenshot('),
+    sdk.indexOf('async purgeStorage('),
   );
   assert.match(loadBody, /resetCdSkip\(\);/);
   const destroyBody = sdk.slice(sdk.indexOf('destroy() {'));
@@ -311,6 +311,32 @@ test('SDK keeps idle/slice, lifecycle cleanup, stats and silence pacing', () => 
     /const silence = new Int16Array\(silenceSamples\);\s*sink\.port\.postMessage\(silence, \[silence\.buffer\]\);/,
   );
   assert.doesNotMatch(runFramesBody, /noteCdSkipCalmFrame/);
+});
+
+test('the fast-forward pump yields through a MessageChannel, not a clamped timer', () => {
+  const body = (from, to) => sdk.slice(sdk.indexOf(from), sdk.indexOf(to));
+  const scheduleBody = body('const scheduleCdSkipPump = ', 'const runCdSkipSlot = ');
+  const handlerBody = body('const onCdSkipPumpMessage = ', 'const scheduleCdSkipPump = ');
+  const cancelBody = body('const cancelCdSkipPump = ', 'const failCore = ');
+  // A nested setTimeout(0) is clamped to ~4 ms and left the pump idle ~40 %.
+  assert.doesNotMatch(body('const runCdSkipPump = ', 'const runCdSkipSlot = '), /setTimeout/);
+  assert.doesNotMatch(sdk, /skipPumpTimer/);
+  assert.match(
+    scheduleBody,
+    /if \(!cdSkipAvailable \|\| !cdSkip\.active \|\| !running \|\| paused \|\| coreFault\) return;\s*if \(skipPumpScheduled\) return;/,
+  );
+  assert.match(scheduleBody, /skipPumpChannel = new MessageChannel\(\);\s*skipPumpChannel\.port1\.onmessage = onCdSkipPumpMessage;/);
+  assert.match(scheduleBody, /skipPumpScheduled = true;\s*skipPumpChannel\.port2\.postMessage\(skipPumpToken\);/);
+  // A message queued before a cancel is stale and must not run the pump.
+  assert.match(handlerBody, /if \(event\.data !== skipPumpToken \|\| !skipPumpScheduled\) return;/);
+  assert.match(handlerBody, /try \{\s*runCdSkipPump\(\);\s*\} catch \(error\) \{\s*failCore\(error, 'CD fast-forward pump'\);/);
+  assert.match(cancelBody, /skipPumpScheduled = false;\s*skipPumpToken\+\+;/);
+  // destroy cancels and closes both ports (an open port keeps a Node host alive).
+  const destroyBody = sdk.slice(sdk.indexOf('destroy() {'));
+  assert.match(
+    destroyBody,
+    /resetCdSkip\(\);\s*cancelCdSkipPump\(\);\s*if \(skipPumpChannel\) \{[\s\S]*?skipPumpChannel\.port1\.close\(\);\s*skipPumpChannel\.port2\.close\(\);\s*skipPumpChannel = null;/,
+  );
 });
 
 test('CD fast-forward option description matches always-on behavior', () => {

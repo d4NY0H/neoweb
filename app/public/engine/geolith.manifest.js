@@ -37,4 +37,3 @@ export const manifest = {
     capabilities: { saveStates: true, sram: true, coreSelectable: false },
 };
 export default manifest;
-//# sourceMappingURL=geolith.manifest.js.map

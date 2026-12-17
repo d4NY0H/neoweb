@@ -148,4 +148,3 @@ export const GEOLITH_OPTIONS_SCHEMA = {
         },
     },
 };
-//# sourceMappingURL=geolith.options.js.map

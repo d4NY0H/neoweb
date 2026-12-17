@@ -82,20 +82,13 @@ export interface GeolithAssets {
 
 /**
  * Events emitted through `onEvent`. The SDK emits `ready`, `frame` (with
- * `fps`, once per second), `progress` during disc staging, `savedata-error`
- * and `exit` (after the final savedata write settled); future
- * engine-spec events are kept forward-compatible by treating `type` as a
- * string and logging unknown ones.
+ * `fps`, once per second), `savedata-error` and `exit` (after the final
+ * savedata write settled); future engine-spec events are kept
+ * forward-compatible by treating `type` as a string and logging unknown ones.
  */
 export interface GeolithEngineEvent {
   type: string;
   fps?: number;
-  /** `progress` events while a CD disc image is staged into engine memory. */
-  phase?: string;
-  done?: number;
-  total?: number;
-  /** Compression of the current archive ('store' | 'deflate' | 'mixed'). */
-  mode?: string;
   /** `savedata-error`: why NVRAM/SRAM/memory card data was not read or written. */
   message?: string;
 }
@@ -128,7 +121,7 @@ export interface GeolithEngineConfig {
 /**
  * The instance returned by `load()`. Mirrors the members the SDK exposes
  * (`start`, `pause`, `resume`, `reset`, `setInput`, `saveState`, `loadState`,
- * `screenshot`, `purgeStorage`, `destroy`); only the ones used here are listed.
+ * `purgeStorage`, `destroy`); only the ones used here are listed.
  */
 export interface GeolithEngine {
   start(): void;
@@ -143,7 +136,6 @@ export interface GeolithEngine {
   setGamepadState(masks: number[], sys: number): void;
   saveState(): Promise<Uint8Array>;
   loadState(data: Uint8Array): Promise<void>;
-  screenshot(): Promise<Blob>;
   /**
    * Write changed battery-backed savedata now (tab hidden or unloading).
    * Starts the write; a page that is going away cannot wait for it.

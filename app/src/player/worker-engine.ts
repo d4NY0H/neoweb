@@ -25,6 +25,8 @@ import {
   FRAME_HEADER_BYTES,
   type FrameRing,
 } from './frame-ring';
+import { AUDIO_RING, FRAME_RING } from './ring-layout';
+import type { WorkerReply, WorkerRequest } from './worker-protocol';
 
 export interface WorkerEngineAssets {
   rom: Uint8Array;
@@ -60,18 +62,6 @@ export interface WorkerEngineConfig {
    */
   onAudioStalled?: () => void;
 }
-
-type OutMessage =
-  | { type: 'engine-event'; event: GeolithEngineEvent }
-  | { type: 'loaded' }
-  | { type: 'ready' }
-  | { type: 'error'; message: string }
-  | { type: 'exited' }
-  | { type: 'resume-audio' }
-  | { type: 'stats'; id: number; stats: Record<string, unknown> | null }
-  | { type: 'state-saved'; id: number; data: Uint8Array }
-  | { type: 'state-loaded'; id: number }
-  | { type: 'state-error'; id: number; message: string };
 
 /** How long a save/load may wait for the worker before it fails loudly. */
 const STATE_REQUEST_TIMEOUT_MS = 15000;
@@ -268,7 +258,7 @@ export class WorkerEngine implements GeolithEngine {
     // start() clears `paused`. Seed a baseline synchronously first: the first
     // timer tick is 250 ms away and a real advance in between must be visible.
     this.liveness.sample({
-      consumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
+      consumed: Atomics.load(this.audio.ring.control, AUDIO_RING.consumed) >>> 0,
       running: this.audio.context.state === 'running',
       paused: true,
       hidden: document.visibilityState === 'hidden',
@@ -294,7 +284,7 @@ export class WorkerEngine implements GeolithEngine {
     if (offscreen) transfer.push(offscreen);
     if (bios2) transfer.push(bios2.buffer as ArrayBuffer);
 
-    this.worker.postMessage(
+    this.post(
       {
         type: 'init',
         canvas: offscreen,
@@ -327,10 +317,10 @@ export class WorkerEngine implements GeolithEngine {
     if (!ring) return;
     const consume = (): void => {
       if (this.destroyed) return;
-      const seq = Atomics.load(ring.control, 0);
+      const seq = Atomics.load(ring.control, FRAME_RING.seq);
       if (seq !== this.frameSeq) {
-        const width = Atomics.load(ring.control, 1);
-        const height = Atomics.load(ring.control, 2);
+        const width = Atomics.load(ring.control, FRAME_RING.width);
+        const height = Atomics.load(ring.control, FRAME_RING.height);
         if (width > 0 && height > 0) {
           if (
             !this.frameCtx ||
@@ -365,13 +355,13 @@ export class WorkerEngine implements GeolithEngine {
     if (this.destroyed || this.running) return;
     this.running = true;
     this.paused = false;
-    this.worker.postMessage({ type: 'start' });
+    this.post({ type: 'start' });
   }
 
   pause(): void {
     if (!this.running || this.paused) return;
     this.paused = true;
-    this.worker.postMessage({ type: 'pause' });
+    this.post({ type: 'pause' });
     this.suspendAudioContext();
   }
 
@@ -394,7 +384,7 @@ export class WorkerEngine implements GeolithEngine {
   private resumeFrames(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
-    this.worker.postMessage({ type: 'resume' });
+    this.post({ type: 'resume' });
     // Mirror resumeAudio(): the worker only sees state changes through
     // `syncAudioState`, so nudge it in case the event is missed.
     void this.audio.context
@@ -571,12 +561,12 @@ export class WorkerEngine implements GeolithEngine {
    */
   private async waitForRingProgress(ms: number): Promise<boolean> {
     const control = this.audio.ring.control;
-    const start = Atomics.load(control, 3) >>> 0;
+    const start = Atomics.load(control, AUDIO_RING.consumed) >>> 0;
     const deadline = performance.now() + ms;
     while (performance.now() < deadline) {
       await delay(AUDIO_RECOVERY_POLL_MS);
       if (this.destroyed) return false;
-      if ((Atomics.load(control, 3) >>> 0) !== start) return true;
+      if ((Atomics.load(control, AUDIO_RING.consumed) >>> 0) !== start) return true;
     }
     return false;
   }
@@ -649,7 +639,7 @@ export class WorkerEngine implements GeolithEngine {
       return;
     }
     const result = this.liveness.sample({
-      consumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
+      consumed: Atomics.load(this.audio.ring.control, AUDIO_RING.consumed) >>> 0,
       running: this.audio.context.state === 'running',
       // The menu, a hidden tab and a user pause all suspend the context; the
       // latch must be inert there rather than count towards a stall.
@@ -666,19 +656,19 @@ export class WorkerEngine implements GeolithEngine {
   };
 
   reset(): void {
-    this.worker.postMessage({ type: 'reset' });
+    this.post({ type: 'reset' });
   }
 
   setPadMask(port: 0 | 1 | 2 | 3, mask: number): void {
-    this.worker.postMessage({ type: 'pad', port, mask });
+    this.post({ type: 'pad', port, mask });
   }
 
   setSystemMask(mask: number): void {
-    this.worker.postMessage({ type: 'sys', mask });
+    this.post({ type: 'sys', mask });
   }
 
   setGamepadState(masks: number[], sys: number): void {
-    this.worker.postMessage({ type: 'gamepad', masks, sys });
+    this.post({ type: 'gamepad', masks, sys });
   }
 
   /**
@@ -699,38 +689,50 @@ export class WorkerEngine implements GeolithEngine {
           }
         }, STATE_REQUEST_TIMEOUT_MS),
       });
-      this.worker.postMessage({ type: 'state-save', id });
+      this.post({ type: 'state-save', id });
     });
   }
 
   /**
-   * Send a state back to the worker. The caller's `data` is copied and the
-   * copy transferred, so the IndexedDB record stays intact for a retry.
+   * Send a state to the worker. When `data` spans its whole ArrayBuffer, that
+   * buffer is transferred, not copied (a CD state is about 7.8 MB), and
+   * `data` is detached afterwards; the caller passes bytes it just read from
+   * IndexedDB and does not use them again (a retry reads the record anew). A
+   * view into a larger or shared buffer is copied first, so it never detaches
+   * memory the caller still owns. A refused request (game not running, or a
+   * failed post) leaves `data` untouched.
    */
   loadState(data: Uint8Array): Promise<void> {
     const unavailable = this.stateUnavailable('load');
     if (unavailable) return Promise.reject(unavailable);
     const id = ++this.stateId;
-    const copy = data.slice();
+    const buffer = data.buffer;
+    const payload =
+      buffer instanceof ArrayBuffer &&
+      data.byteOffset === 0 &&
+      data.byteLength === buffer.byteLength
+        ? data
+        : data.slice();
     return new Promise<void>((resolve, reject) => {
-      this.stateWaiters.set(id, {
-        resolve: () => resolve(),
-        reject,
-        timer: setTimeout(() => {
-          if (this.stateWaiters.delete(id)) {
-            reject(new Error('neoweb: load state request timed out'));
-          }
-        }, STATE_REQUEST_TIMEOUT_MS),
-      });
-      this.worker.postMessage(
-        { type: 'state-load', id, data: copy },
-        [copy.buffer as ArrayBuffer],
-      );
+      const timer = setTimeout(() => {
+        if (this.stateWaiters.delete(id)) {
+          reject(new Error('neoweb: load state request timed out'));
+        }
+      }, STATE_REQUEST_TIMEOUT_MS);
+      this.stateWaiters.set(id, { resolve: () => resolve(), reject, timer });
+      try {
+        this.post(
+          { type: 'state-load', id, data: payload },
+          [payload.buffer as ArrayBuffer],
+        );
+      } catch (error) {
+        // A detached or untransferable buffer throws here, before anything
+        // reached the worker: settle now instead of waiting for the timeout.
+        clearTimeout(timer);
+        this.stateWaiters.delete(id);
+        reject(error);
+      }
     });
-  }
-
-  screenshot(): Promise<Blob> {
-    return Promise.reject(new Error('neoweb: screenshots are not wired in worker mode yet'));
   }
 
   destroy(): void {
@@ -743,7 +745,7 @@ export class WorkerEngine implements GeolithEngine {
       cancelAnimationFrame(this.frameRaf);
       this.frameRaf = 0;
     }
-    this.worker.postMessage({ type: 'destroy' });
+    this.post({ type: 'destroy' });
     this.audio.context.removeEventListener('statechange', this.syncAudioState);
     window.removeEventListener('pointerdown', this.resumeAudio);
     window.removeEventListener('keydown', this.resumeAudio);
@@ -780,7 +782,7 @@ export class WorkerEngine implements GeolithEngine {
         worker.terminate();
         resolve();
       };
-      const onExitMessage = (event: MessageEvent<OutMessage>): void => {
+      const onExitMessage = (event: MessageEvent<WorkerReply>): void => {
         if (event.data?.type === 'exited') finish();
       };
       worker.addEventListener('message', onExitMessage);
@@ -795,7 +797,7 @@ export class WorkerEngine implements GeolithEngine {
    */
   flushSavedata(): void {
     if (this.destroyed) return;
-    this.worker.postMessage({ type: 'flush-savedata' });
+    this.post({ type: 'flush-savedata' });
   }
 
   /**
@@ -806,13 +808,13 @@ export class WorkerEngine implements GeolithEngine {
     const id = ++this.statsId;
     const stats = await new Promise<Record<string, unknown> | null>((resolve) => {
       this.statsWaiters.set(id, resolve);
-      this.worker.postMessage({ type: 'stats-request', id });
+      this.post({ type: 'stats-request', id });
       setTimeout(() => {
         if (this.statsWaiters.delete(id)) resolve(null);
       }, 1000);
     });
-    const read = Atomics.load(this.audio.ring.control, 1) >>> 0;
-    const write = Atomics.load(this.audio.ring.control, 0) >>> 0;
+    const read = Atomics.load(this.audio.ring.control, AUDIO_RING.read) >>> 0;
+    const write = Atomics.load(this.audio.ring.control, AUDIO_RING.write) >>> 0;
     const queued = (write - read) >>> 0;
     return {
       ...(stats ?? {}),
@@ -824,16 +826,21 @@ export class WorkerEngine implements GeolithEngine {
       mainSampleRate: this.audio.context.sampleRate,
       ringWrite: write,
       ringRead: read,
-      ringConsumed: Atomics.load(this.audio.ring.control, 3) >>> 0,
+      ringConsumed: Atomics.load(this.audio.ring.control, AUDIO_RING.consumed) >>> 0,
       ringQueuedFrames: queued,
       ringQueuedMs: (queued / this.audio.context.sampleRate) * 1000,
-      ringUnderruns: Atomics.load(this.audio.ring.control, 2),
+      ringUnderruns: Atomics.load(this.audio.ring.control, AUDIO_RING.underruns),
     };
   }
 
   // ------------------------------------------------------------- internals
 
-  private onMessage = (event: MessageEvent<OutMessage>): void => {
+  /** The only way to talk to the worker: the protocol type checks each message. */
+  private post(message: WorkerRequest, transfer: Transferable[] = []): void {
+    this.worker.postMessage(message, transfer);
+  }
+
+  private onMessage = (event: MessageEvent<WorkerReply>): void => {
     const message = event.data;
     switch (message.type) {
       case 'engine-event':
@@ -958,7 +965,7 @@ export class WorkerEngine implements GeolithEngine {
   }
 
   private syncAudioState = (): void => {
-    this.worker.postMessage({
+    this.post({
       type: 'audio-state',
       state: this.audio.context.state,
     });
@@ -991,18 +998,18 @@ export class WorkerEngine implements GeolithEngine {
     // The engine's own handler used to prevent arrow scrolling.
     if (event.code.startsWith('Arrow')) event.preventDefault();
     this.heldKeys.add(event.code);
-    this.worker.postMessage({ type: 'key', code: event.code, down: true });
+    this.post({ type: 'key', code: event.code, down: true });
   };
 
   private relayKeyUp = (event: KeyboardEvent): void => {
     this.heldKeys.delete(event.code);
-    this.worker.postMessage({ type: 'key', code: event.code, down: false });
+    this.post({ type: 'key', code: event.code, down: false });
   };
 
   /** A key held across Alt-Tab would otherwise stick in the worker. */
   private releaseKeysOnBlur = (): void => {
     for (const code of this.heldKeys) {
-      this.worker.postMessage({ type: 'key', code, down: false });
+      this.post({ type: 'key', code, down: false });
     }
     this.heldKeys.clear();
   };

@@ -887,9 +887,7 @@ export async function load(config) {
                 throw new Error('geolith: runtime filesystem missing — rebuild the engine (FORCE_FILESYSTEM/FS export)');
             }
             try {
-                await extractDiscZipToFs(mod.FS, romBytes, '/disc', (done, total, mode) => {
-                    emit({ type: 'progress', phase: 'disc', done, total, mode });
-                });
+                await extractDiscZipToFs(mod.FS, romBytes, '/disc');
             }
             catch (err) {
                 throw new Error(`geolith: could not stage the disc image — ${err.message}`);
@@ -904,6 +902,15 @@ export async function load(config) {
         // The core aliases ROM regions directly into this buffer; never freed.
         const romPtr = heapAlloc(mod, romBytes);
         if (!mod._geowasm_load_rom(romPtr, romBytes.length)) {
+            // The shim checks the header and the region sizes before the core
+            // parses the image (the core aliases every region into this buffer).
+            const reason = mod._geowasm_load_rom_error();
+            if (reason === 2) {
+                throw new Error('geolith: the .neo file is truncated — it holds less ROM data than its header lists (incomplete download or copy?)');
+            }
+            if (reason === 1) {
+                throw new Error('geolith: not a .neo file — the NEO header is missing or incomplete');
+            }
             throw new Error('geolith: ROM load failed — is this a valid .neo file?');
         }
         neoFlags = mod._geowasm_neo_flags();
@@ -1355,13 +1362,14 @@ export async function load(config) {
     // the pump runs ahead. Fast-forward audio is discarded (except the one
     // audible frame that ends it); each displayed tick emits one frame of
     // silence so the pacer and audio ring keep their real-time cadence.
-    // The emulation runs in its own yielding timer pump so it is sped up by
-    // CPU throughput rather than a fixed per-display-tick budget (a 6 ms budget
-    // at 60 Hz ran one frame per tick on slow devices: no speedup and a stalled
-    // audio clock). A 6 ms slice + a 0 ms timeout yield (clamped to ~4 ms in
-    // browsers) keeps input/pause/messages serviced and leaves rAF/worker ticks
-    // responsive; desktop duty is ~2/3 and a slow phone still runs one frame per
-    // slice (~70% duty). The 30-frame idle threshold bridges the measured
+    // The emulation runs in its own yielding pump so it is sped up by CPU
+    // throughput rather than a fixed per-display-tick budget (a 6 ms budget at
+    // 60 Hz ran one frame per tick on slow devices: no speedup and a stalled
+    // audio clock). Each 6 ms slice yields through a MessageChannel message: a
+    // separate task, so input, pause, worker messages, timers and rAF are still
+    // serviced between slices, but without the ~4 ms clamp of a nested
+    // `setTimeout(0)`, which left the pump idle about 40 % of the time. The
+    // 30-frame idle threshold bridges the measured
     // 20-frame silent sector gap during a real CD load (tumblepop); the
     // measured loads are silent, so the sound check does not cut them short.
     //
@@ -1375,8 +1383,16 @@ export async function load(config) {
         frames: 0,
         aborted: false,
     };
-    let skipPumpTimer = null;
+    // Created on the first fast-forward and closed by destroy(). A queued
+    // message cannot be withdrawn, so cancelling bumps the token and the stale
+    // message is ignored when it arrives.
+    let skipPumpChannel = null;
+    let skipPumpToken = 0;
     let skipPumpScheduled = false;
+    const cancelCdSkipPump = () => {
+        skipPumpScheduled = false;
+        skipPumpToken++;
+    };
     const resetCdSkip = () => {
         if (!cdSkipAvailable)
             return;
@@ -1414,11 +1430,7 @@ export async function load(config) {
         if (rafId)
             hostCancelRaf(rafId);
         rafId = 0;
-        skipPumpScheduled = false;
-        if (skipPumpTimer !== null) {
-            clearTimeout(skipPumpTimer);
-            skipPumpTimer = null;
-        }
+        cancelCdSkipPump();
         if (persistTimer)
             clearInterval(persistTimer);
         persistTimer = null;
@@ -1478,21 +1490,27 @@ export async function load(config) {
         } while (performance.now() < deadline);
         scheduleCdSkipPump();
     };
+    const onCdSkipPumpMessage = (event) => {
+        if (event.data !== skipPumpToken || !skipPumpScheduled)
+            return;
+        try {
+            runCdSkipPump();
+        }
+        catch (error) {
+            failCore(error, 'CD fast-forward pump');
+        }
+    };
     const scheduleCdSkipPump = () => {
         if (!cdSkipAvailable || !cdSkip.active || !running || paused || coreFault)
             return;
         if (skipPumpScheduled)
             return;
+        if (!skipPumpChannel) {
+            skipPumpChannel = new MessageChannel();
+            skipPumpChannel.port1.onmessage = onCdSkipPumpMessage;
+        }
         skipPumpScheduled = true;
-        skipPumpTimer = setTimeout(() => {
-            skipPumpTimer = null;
-            try {
-                runCdSkipPump();
-            }
-            catch (error) {
-                failCore(error, 'CD fast-forward pump');
-            }
-        }, 0);
+        skipPumpChannel.port2.postMessage(skipPumpToken);
     };
     // Returns true when this displayed slot was consumed by fast-forwarding.
     const runCdSkipSlot = () => {
@@ -1829,20 +1847,6 @@ export async function load(config) {
             // the restored game cannot snap into a stale trigger.
             resetCdSkip();
         },
-        async screenshot() {
-            renderFrame();
-            if ('convertToBlob' in canvas) {
-                return canvas.convertToBlob({ type: 'image/png' });
-            }
-            return new Promise((resolve, reject) => {
-                canvas.toBlob((blob) => {
-                    if (blob)
-                        resolve(blob);
-                    else
-                        reject(new Error('geolith: screenshot failed'));
-                }, 'image/png');
-            });
-        },
         async purgeStorage() {
             let data = false;
             try {
@@ -1860,9 +1864,13 @@ export async function load(config) {
             running = false;
             paused = false;
             resetCdSkip();
-            if (skipPumpTimer !== null) {
-                clearTimeout(skipPumpTimer);
-                skipPumpTimer = null;
+            cancelCdSkipPump();
+            if (skipPumpChannel) {
+                // Closing drops a queued message; an open port would also keep a
+                // Node host alive.
+                skipPumpChannel.port1.close();
+                skipPumpChannel.port2.close();
+                skipPumpChannel = null;
             }
             if (rafId)
                 hostCancelRaf(rafId);
@@ -1906,4 +1914,3 @@ export async function load(config) {
     return instance;
 }
 export default { manifest, load };
-//# sourceMappingURL=geolith.sdk.js.map

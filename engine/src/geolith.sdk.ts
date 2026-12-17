@@ -51,6 +51,8 @@ type GeolithModule = {
   _geowasm_load_bios(ptr: number, size: number): number;
   _geowasm_load_bios_aux(ptr: number, size: number): number;
   _geowasm_load_rom(ptr: number, size: number): number;
+  /** Why the shim refused the last ROM: 0 none/core, 1 not a .neo, 2 truncated. */
+  _geowasm_load_rom_error(): number;
   _geowasm_neo_flags(): number;
   _geowasm_disc_open_auto(): number;
   _geowasm_disc_open_vfs(cuepath: number): number;
@@ -1240,9 +1242,7 @@ export async function load(
         );
       }
       try {
-        await extractDiscZipToFs(mod.FS, romBytes, '/disc', (done, total, mode) => {
-          emit({ type: 'progress', phase: 'disc', done, total, mode } as unknown as EngineEvent);
-        });
+        await extractDiscZipToFs(mod.FS, romBytes, '/disc');
       } catch (err) {
         throw new Error(`geolith: could not stage the disc image — ${(err as Error).message}`);
       }
@@ -1257,6 +1257,17 @@ export async function load(
     // The core aliases ROM regions directly into this buffer; never freed.
     const romPtr = heapAlloc(mod, romBytes);
     if (!mod._geowasm_load_rom(romPtr, romBytes.length)) {
+      // The shim checks the header and the region sizes before the core
+      // parses the image (the core aliases every region into this buffer).
+      const reason = mod._geowasm_load_rom_error();
+      if (reason === 2) {
+        throw new Error(
+          'geolith: the .neo file is truncated — it holds less ROM data than its header lists (incomplete download or copy?)',
+        );
+      }
+      if (reason === 1) {
+        throw new Error('geolith: not a .neo file — the NEO header is missing or incomplete');
+      }
       throw new Error('geolith: ROM load failed — is this a valid .neo file?');
     }
     neoFlags = mod._geowasm_neo_flags();
@@ -1718,13 +1729,14 @@ export async function load(
   // the pump runs ahead. Fast-forward audio is discarded (except the one
   // audible frame that ends it); each displayed tick emits one frame of
   // silence so the pacer and audio ring keep their real-time cadence.
-  // The emulation runs in its own yielding timer pump so it is sped up by
-  // CPU throughput rather than a fixed per-display-tick budget (a 6 ms budget
-  // at 60 Hz ran one frame per tick on slow devices: no speedup and a stalled
-  // audio clock). A 6 ms slice + a 0 ms timeout yield (clamped to ~4 ms in
-  // browsers) keeps input/pause/messages serviced and leaves rAF/worker ticks
-  // responsive; desktop duty is ~2/3 and a slow phone still runs one frame per
-  // slice (~70% duty). The 30-frame idle threshold bridges the measured
+  // The emulation runs in its own yielding pump so it is sped up by CPU
+  // throughput rather than a fixed per-display-tick budget (a 6 ms budget at
+  // 60 Hz ran one frame per tick on slow devices: no speedup and a stalled
+  // audio clock). Each 6 ms slice yields through a MessageChannel message: a
+  // separate task, so input, pause, worker messages, timers and rAF are still
+  // serviced between slices, but without the ~4 ms clamp of a nested
+  // `setTimeout(0)`, which left the pump idle about 40 % of the time. The
+  // 30-frame idle threshold bridges the measured
   // 20-frame silent sector gap during a real CD load (tumblepop); the
   // measured loads are silent, so the sound check does not cut them short.
   //
@@ -1739,8 +1751,17 @@ export async function load(
     aborted: false,
   };
 
-  let skipPumpTimer: ReturnType<typeof setTimeout> | null = null;
+  // Created on the first fast-forward and closed by destroy(). A queued
+  // message cannot be withdrawn, so cancelling bumps the token and the stale
+  // message is ignored when it arrives.
+  let skipPumpChannel: MessageChannel | null = null;
+  let skipPumpToken = 0;
   let skipPumpScheduled = false;
+
+  const cancelCdSkipPump = (): void => {
+    skipPumpScheduled = false;
+    skipPumpToken++;
+  };
 
   const resetCdSkip = (): void => {
     if (!cdSkipAvailable) return;
@@ -1777,11 +1798,7 @@ export async function load(
     coreFault = new Error(`geolith: the emulator core stopped (${detail})`);
     if (rafId) hostCancelRaf(rafId);
     rafId = 0;
-    skipPumpScheduled = false;
-    if (skipPumpTimer !== null) {
-      clearTimeout(skipPumpTimer);
-      skipPumpTimer = null;
-    }
+    cancelCdSkipPump();
     if (persistTimer) clearInterval(persistTimer);
     persistTimer = null;
     if (cdSkipAvailable) {
@@ -1841,18 +1858,24 @@ export async function load(
     scheduleCdSkipPump();
   };
 
+  const onCdSkipPumpMessage = (event: MessageEvent<number>): void => {
+    if (event.data !== skipPumpToken || !skipPumpScheduled) return;
+    try {
+      runCdSkipPump();
+    } catch (error) {
+      failCore(error, 'CD fast-forward pump');
+    }
+  };
+
   const scheduleCdSkipPump = (): void => {
     if (!cdSkipAvailable || !cdSkip.active || !running || paused || coreFault) return;
     if (skipPumpScheduled) return;
+    if (!skipPumpChannel) {
+      skipPumpChannel = new MessageChannel();
+      skipPumpChannel.port1.onmessage = onCdSkipPumpMessage;
+    }
     skipPumpScheduled = true;
-    skipPumpTimer = setTimeout(() => {
-      skipPumpTimer = null;
-      try {
-        runCdSkipPump();
-      } catch (error) {
-        failCore(error, 'CD fast-forward pump');
-      }
-    }, 0);
+    skipPumpChannel.port2.postMessage(skipPumpToken);
   };
 
   // Returns true when this displayed slot was consumed by fast-forwarding.
@@ -2186,18 +2209,6 @@ export async function load(
       // the restored game cannot snap into a stale trigger.
       resetCdSkip();
     },
-    async screenshot(): Promise<Blob> {
-      renderFrame();
-      if ('convertToBlob' in canvas) {
-        return canvas.convertToBlob({ type: 'image/png' });
-      }
-      return new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob((blob) => {
-          if (blob) resolve(blob);
-          else reject(new Error('geolith: screenshot failed'));
-        }, 'image/png');
-      });
-    },
     async purgeStorage(): Promise<{ data: boolean; settings: boolean }> {
       let data = false;
       try {
@@ -2214,9 +2225,13 @@ export async function load(
       running = false;
       paused = false;
       resetCdSkip();
-      if (skipPumpTimer !== null) {
-        clearTimeout(skipPumpTimer);
-        skipPumpTimer = null;
+      cancelCdSkipPump();
+      if (skipPumpChannel) {
+        // Closing drops a queued message; an open port would also keep a
+        // Node host alive.
+        skipPumpChannel.port1.close();
+        skipPumpChannel.port2.close();
+        skipPumpChannel = null;
       }
       if (rafId) hostCancelRaf(rafId);
       rafId = 0;

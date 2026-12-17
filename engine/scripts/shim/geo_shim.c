@@ -687,15 +687,59 @@ KEEPALIVE int geowasm_load_bios_aux(void *data, size_t size) {
     return geo_bios_load_mem_aux(data, size);
 }
 
+/* Why the last geowasm_load_rom() call refused the image before the core saw
+   it. Read through geowasm_load_rom_error() so the SDK can name the reason. */
+#define SHIM_NEO_OK 0
+#define SHIM_NEO_NOT_NEO 1   /* shorter than the header or no NEO\1 magic */
+#define SHIM_NEO_TRUNCATED 2 /* header promises more ROM data than present */
+static int shim_neo_error = SHIM_NEO_OK;
+
+/* .neo layout (upstream geo_neo.c, 0.5.1): a 4096-byte header with the magic
+   'N' 'E' 'O' 0x01 and six little-endian uint32 region sizes at offsets 4-27
+   (P, S, M1, V1, V2, C), followed by the regions back to back. Upstream
+   geo_neo_load ignores `size` and aliases every region into the buffer, so a
+   truncated file made the core read past the end of it. */
+#define SHIM_NEO_HEADER_SIZE 4096u
+
+static uint32_t shim_read32le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int shim_neo_check(const uint8_t *data, size_t size) {
+    if (!data || size < SHIM_NEO_HEADER_SIZE ||
+        data[0] != 'N' || data[1] != 'E' || data[2] != 'O' || data[3] != 0x01)
+        return SHIM_NEO_NOT_NEO;
+    /* Six uint32 values summed in 64 bits cannot wrap (max ~2^34.6), unlike
+       size_t, which is 32 bits in wasm32. A single V ROM (V2 size 0) is
+       aliased by the core as V2, so it adds nothing here either. */
+    uint64_t need = SHIM_NEO_HEADER_SIZE;
+    for (size_t off = 4; off <= 24; off += 4)
+        need += shim_read32le(data + off);
+    if (need > (uint64_t)size)
+        return SHIM_NEO_TRUNCATED;
+    return SHIM_NEO_OK;
+}
+
 /* Load a .neo cartridge image. The core aliases ROM regions directly into
    `data`, so the buffer must remain allocated for the whole session.
    Re-wires input callbacks afterwards (special-controller flags become
-   known here). Returns 1 on success. */
+   known here). Returns 1 on success; on 0, geowasm_load_rom_error() says
+   whether the shim refused the image (and why) or the core did. */
 KEEPALIVE int geowasm_load_rom(void *data, size_t size) {
+    shim_neo_error = shim_neo_check((const uint8_t *)data, size);
+    if (shim_neo_error != SHIM_NEO_OK)
+        return 0;
     int ret = geo_neo_load(data, size);
     if (ret)
         shim_params_input();
     return ret;
+}
+
+/* Reason for the last refused geowasm_load_rom(): 0 none (or the core itself
+   refused a well-formed image), 1 not a .neo file, 2 truncated. */
+KEEPALIVE int geowasm_load_rom_error(void) {
+    return shim_neo_error;
 }
 
 /* Database flags of the loaded game (mahjong/irrmaze/vliner specials). */

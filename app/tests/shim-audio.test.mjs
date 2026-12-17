@@ -81,6 +81,22 @@ test('libchdr is force-reset to its pin like the core', () => {
   }
 });
 
+test('the wasm is built with link-time optimisation, path-independent', () => {
+  assert.match(buildScript, /^LTO="\$\{GEOLITH_LTO--flto\}"$/m);
+  // Every compile (core, libchdr, shim, the separate geo_cue.o) uses CFLAGS,
+  // and the link uses LDFLAGS; both need the flag or LTO silently drops out.
+  for (const array of ['CFLAGS', 'LDFLAGS']) {
+    assert.match(
+      buildScript,
+      new RegExp(`${array}=\\(\\n    "\\$\\{OPT\\}"\\n    \\$\\{LTO:\\+"\\$\\{LTO\\}"\\}\\n`),
+      array,
+    );
+  }
+  assert.match(buildScript, /emcc "\$\{CFLAGS\[@\]\}" "\$\{DRFLAC_RENAMES\[@\]\}" -c src\/geo_cue\.c/);
+  assert.match(buildScript, /-ffile-prefix-map="\$\{SRC_DIR\}"=\/geolith/);
+  assert.match(buildScript, /-ffile-prefix-map="\$\{CHDR_DIR\}"=\/libchdr/);
+});
+
 test('unused geowasm_disc_unzip export is gone', () => {
   assert.doesNotMatch(shim, /geowasm_disc_unzip|mz_zip_/);
   assert.doesNotMatch(read('engine/src/geolith.sdk.ts'), /disc_unzip/);

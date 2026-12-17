@@ -121,6 +121,8 @@ async function installAudioStub(page) {
             state.mode === 'live' ||
             (state.liveFromNode > 0 && this.index >= state.liveFromNode);
           if (!live) return;
+          // AUDIO_RING layout (ring-layout.ts, pinned by ring-layout.test.mjs):
+          // write 0, read 1, consumed 3.
           const control = new Int32Array(sab, 0, 4);
           // One second of audio per second, the way process() advances it.
           Atomics.store(control, 1, Atomics.load(control, 0));
