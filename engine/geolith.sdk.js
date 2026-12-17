@@ -1,8 +1,8 @@
-import { manifest } from './geolith.manifest.js?v=0.4.15';
-import { decideCdAuxBios, extractDiscZipToFs, normalizeBiosZip, } from './geolith.disc.js?v=0.4.15';
-import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js?v=0.4.15';
-import { paceAudioClock } from './geolith.pacer.js?v=0.4.15';
-import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js?v=0.4.15';
+import { manifest } from './geolith.manifest.js?v=0.4.16';
+import { decideCdAuxBios, extractDiscZipToFs, newestUniBios, normalizeBiosZip, prepareUniBiosZip, } from './geolith.disc.js?v=0.4.16';
+import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js?v=0.4.16';
+import { paceAudioClock } from './geolith.pacer.js?v=0.4.16';
+import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js?v=0.4.16';
 export { manifest };
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
 // the AES rate (matches geo_mixer_init()).
@@ -395,6 +395,8 @@ function listZipNames(zip) {
  * from a console one. The Universe BIOS needs them too (geo.c treats
  * SYSTEM_UNI as MVS-class), so `uni` can only win on an MVS set — every
  * aes.zip also ships uni-bios_*.rom, and those alone are not enough to boot.
+ * Any Universe BIOS version counts (`newestUniBios`): old sets often carry
+ * only a 3.x.
  *
  * Returns null for anything else (CD sets, unrecognised zips); the caller
  * then keeps its configured default.
@@ -402,7 +404,7 @@ function listZipNames(zip) {
 function detectCartSystem(bios) {
     const names = listZipNames(bios);
     if (names.has('sfix.sfix') && names.has('sm1.sm1')) {
-        return names.has('uni-bios_4_0.rom') ? 'uni' : 'mvs';
+        return newestUniBios(names) ? 'uni' : 'mvs';
     }
     if (names.has('neo-epo.bin') || names.has('neo-po.bin'))
         return 'aes';
@@ -671,6 +673,15 @@ export async function load(config) {
     // to detect it. Same test the shim uses to idle the coin 3/4 status bits.
     const isMvsHw = opts.system === 'mvs' || (opts.system === 'uni' && opts.unihw === 'mvs');
     let bios2Bytes = toUint8(assets?.bios2);
+    // The core loads exactly uni-bios_4_0.rom. Any version is valid: the newest
+    // member is handed over under that name in an in-memory copy, and the
+    // caller's bytes stay as they are.
+    let uniBios = null;
+    if (opts.system === 'uni') {
+        const prepared = prepareUniBiosZip(biosBytes);
+        biosBytes = prepared.zip;
+        uniBios = prepared.bios;
+    }
     // CD BIOS archives are often re-packed from MAME sets, and the member names
     // decide which core ROMs get loaded. Validate them here, so a wrong archive
     // fails with a precise message instead of a silent `load_bios = 0` inside the
@@ -1777,6 +1788,8 @@ export async function load(config) {
                     cdSkipLoading: cdSkipAvailable,
                     overclock,
                 },
+                region: opts.region,
+                uniBios: uniBios?.label ?? null,
                 cdSkip: {
                     active: cdSkip.active,
                     frames: cdSkip.frames,
