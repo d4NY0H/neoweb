@@ -1,9 +1,9 @@
-import { manifest } from './geolith.manifest.js?v=0.4.18';
-import { decideCdAuxBios, extractDiscZipToFs, newestUniBios, normalizeBiosZip, prepareUniBiosZip, readZipEntries, } from './geolith.disc.js?v=0.4.18';
-import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js?v=0.4.18';
-import { paceAudioClock } from './geolith.pacer.js?v=0.4.18';
-import { hasDirections, neutralizeOpposites } from './geolith.socd.js?v=0.4.18';
-import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js?v=0.4.18';
+import { manifest } from './geolith.manifest.js?v=0.4.19';
+import { decideCdAuxBios, extractDiscZipToFs, newestUniBios, normalizeBiosZip, prepareUniBiosZip, readZipEntries, } from './geolith.disc.js?v=0.4.19';
+import { CD_SKIP_SLICE_MS, cdSkipFrameAudible, noteCdSkipNormalFrame, noteCdSkipPumpFrame, } from './geolith.cdskip.js?v=0.4.19';
+import { paceAudioClock } from './geolith.pacer.js?v=0.4.19';
+import { hasDirections, neutralizeOpposites } from './geolith.socd.js?v=0.4.19';
+import { DEFAULT_GEOLITH_OPTIONS, GEOLITH_INPUT_MODE_IDS, GEOLITH_LOG_LEVEL_IDS, GEOLITH_REGION_IDS, GEOLITH_SYSTEM_IDS, } from './geolith.options.js?v=0.4.19';
 export { manifest };
 // geo.h framerates: MVS/UNI run at the MVS rate; AES and the CD systems at
 // the AES rate (matches geo_mixer_init()).
