@@ -7,6 +7,15 @@ numbers are the app release, not the Geolith core version.
 
 Nothing yet.
 
+## [0.4.19] - 2026-12-18
+
+### Changed
+
+- New colours: the interface is blue and gold instead of red and blue.
+  Warnings are now orange; errors stay red. The app icon has a gold joystick
+  ball, and the title runs from white over blue to gold. On a phone held upright the top glow is blue
+  only.
+
 ## [0.4.18] - 2026-12-17
 
 ### Added

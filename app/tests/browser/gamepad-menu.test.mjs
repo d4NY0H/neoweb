@@ -232,7 +232,7 @@ test('Start+Select opens; D-pad, A and hold-repeat navigate without feeding the 
   assert.deepEqual(ring, {
     width: '3px',
     style: 'solid',
-    color: 'rgb(246, 185, 0)',
+    color: 'rgb(124, 200, 245)',
   });
 
   // The buttons that opened the menu must be released once; releasing only

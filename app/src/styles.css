@@ -9,8 +9,8 @@
 
   /* Backgrounds */
   --bg: #050506;
-  --bg-glow-red: rgba(224, 18, 26, 0.16);
-  --bg-glow-blue: rgba(36, 87, 255, 0.12);
+  --bg-glow-blue: rgba(35, 148, 216, 0.18);
+  --bg-glow-gold: rgba(240, 178, 26, 0.12);
   --surface: #101014;
   --surface-2: #16161c;
   --surface-3: #1d1d25;
@@ -20,15 +20,17 @@
   --text-muted: #a4a4b0;
   --text-dim: #71717e;
 
-  /* Accents (Neo Geo red / blue + warning amber) */
-  --accent: #e0121a;
-  --accent-bright: #ff2a32;
-  --accent-blue: #2457ff;
-  --accent-blue-bright: #4a74ff;
-  --amber: #f6b900;
+  /* Accents: the two Neo Geo logo colours. White text on --accent is only
+     3.3:1, so filled controls with text use --accent-fill (4.7:1). Warnings are
+     orange so that they do not read as the gold accent. */
+  --accent: #2394d8;
+  --accent-bright: #56b6ee;
+  --accent-fill: #1d7ab5;
+  --gold: #f0b21a;
+  --warning: #ff8a30;
   --ok: #3ecf8e;
   --danger: #ff5f57;
-  --focus: #8aa9ff;
+  --focus: #7cc8f5;
 
   /* Lines and shadows */
   --border: #2a2a34;
@@ -81,12 +83,22 @@ body {
   line-height: 1.5;
   background-color: var(--bg);
   background-image:
-    radial-gradient(1200px 700px at 12% -10%, var(--bg-glow-red), transparent 65%),
-    radial-gradient(1000px 650px at 92% 8%, var(--bg-glow-blue), transparent 62%),
+    radial-gradient(1200px 700px at 12% -10%, var(--bg-glow-blue), transparent 65%),
+    radial-gradient(1000px 650px at 92% 8%, var(--bg-glow-gold), transparent 62%),
     linear-gradient(180deg, #08080b, var(--bg) 55%);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* A phone held upright is too narrow for two corner glows: the gold one would
+   cover the whole top, so blue alone spans it. */
+@media (orientation: portrait) and (max-width: 600px) {
+  body {
+    background-image:
+      radial-gradient(800px 600px at 50% -10%, var(--bg-glow-blue), transparent 68%),
+      linear-gradient(180deg, #08080b, var(--bg) 55%);
+  }
 }
 
 #app {
@@ -100,6 +112,10 @@ h2,
 h3,
 p {
   margin: 0;
+}
+
+a {
+  color: var(--accent-bright);
 }
 
 code {
@@ -165,24 +181,24 @@ code {
 }
 
 .btn-primary {
-  background: linear-gradient(180deg, var(--accent-bright), #c20d14);
+  background: linear-gradient(180deg, var(--accent-fill), #17669a);
   color: #fff;
-  box-shadow: 0 8px 24px rgba(224, 18, 26, 0.28);
+  box-shadow: 0 8px 24px rgba(35, 148, 216, 0.28);
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(0.9);
 }
 
 .btn-secondary {
-  border-color: rgba(74, 116, 255, 0.6);
-  background: rgba(36, 87, 255, 0.08);
-  color: #cdd9ff;
+  border-color: rgba(35, 148, 216, 0.7);
+  background: rgba(35, 148, 216, 0.1);
+  color: #d2ecfc;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  border-color: var(--accent-blue-bright);
-  background: rgba(36, 87, 255, 0.16);
+  border-color: var(--accent-bright);
+  background: rgba(35, 148, 216, 0.2);
 }
 
 .btn-quiet {
@@ -193,8 +209,8 @@ code {
 }
 
 .btn-quiet:hover:not(:disabled) {
-  border-color: var(--accent-blue-bright);
-  background: rgba(36, 87, 255, 0.14);
+  border-color: var(--accent-bright);
+  background: rgba(35, 148, 216, 0.16);
 }
 
 .btn-lg {
@@ -243,10 +259,9 @@ code {
   letter-spacing: -0.03em;
   background: linear-gradient(
     100deg,
-    #ffffff 0%,
-    #ffc4c6 26%,
-    var(--accent-bright) 54%,
-    var(--accent-blue-bright) 100%
+    #ffffff 8%,
+    var(--accent) 50%,
+    var(--gold) 92%
   );
   -webkit-background-clip: text;
   background-clip: text;
@@ -264,7 +279,7 @@ code {
   max-width: 62ch;
   margin-top: var(--space-2);
   padding: var(--space-2);
-  border: 1px solid var(--amber);
+  border: 1px solid var(--warning);
   border-radius: var(--radius-lg);
   font-size: 0.88rem;
   line-height: 1.6;
@@ -434,7 +449,7 @@ code {
 }
 
 .select:hover {
-  border-color: var(--accent-blue);
+  border-color: var(--accent);
 }
 
 .select[aria-invalid="true"] {
@@ -443,10 +458,10 @@ code {
 
 .disc-note {
   padding: 10px 12px;
-  border-left: 3px solid var(--amber);
+  border-left: 3px solid var(--warning);
   border-radius: var(--radius-sm);
-  background: rgba(246, 185, 0, 0.08);
-  color: #f7d474;
+  background: rgba(255, 138, 48, 0.09);
+  color: #ffc293;
   font-size: 0.82rem;
   line-height: 1.5;
 }
@@ -535,7 +550,7 @@ code {
 }
 
 .core-options-summary:focus-visible {
-  outline: 3px solid var(--amber);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
   border-radius: var(--radius-lg);
 }
@@ -578,7 +593,7 @@ code {
 }
 
 .core-options .nw-switch:focus-visible {
-  outline: 3px solid var(--amber);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
@@ -624,7 +639,6 @@ code {
   --nw-text: #f5f5f7;
   --nw-text-muted: #a0a0a8;
   --nw-text-dim: #6e6e77;
-  --nw-red: #e0121a;
 
   --nw-btn-a: #ff4b4f;
   --nw-btn-b: #f6b900;
@@ -785,8 +799,8 @@ code {
 .nw-pad__dir--left { top: 50%; left: 4px; transform: translateY(-50%); }
 
 .nw-pad__dir.is-active {
-  color: var(--nw-btn-a);
-  text-shadow: 0 0 6px rgba(255, 75, 79, 0.8);
+  color: var(--accent-bright);
+  text-shadow: 0 0 6px rgba(35, 148, 216, 0.8);
 }
 
 .nw-pad__dir:focus-visible,
@@ -800,7 +814,7 @@ code {
 .nw-switch.is-pad-focus,
 .nw-menu__action.is-pad-focus,
 .overlay-actions .btn.is-pad-focus {
-  outline: 3px solid #f6b900;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -980,7 +994,7 @@ code {
 
 .nw-menu__kicker {
   margin: 0 0 2px;
-  color: var(--nw-red);
+  color: var(--accent);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.28em;
@@ -1073,7 +1087,7 @@ code {
 }
 
 .nw-switch[aria-checked="true"] .nw-switch__track {
-  background: rgba(224, 18, 26, 0.85);
+  background: var(--accent);
 }
 
 .nw-switch[aria-checked="true"] .nw-switch__track::after {
@@ -1103,12 +1117,16 @@ code {
   cursor: default;
 }
 .nw-menu__action--primary {
-  border-color: rgba(224, 18, 26, 0.65);
-  background: rgba(224, 18, 26, 0.18);
+  border-color: var(--accent);
+  background: var(--accent-fill);
+  color: #fff;
+}
+.nw-menu__action--primary:hover:not(:disabled) {
+  background: #17669a;
 }
 .nw-menu__action--danger {
   margin-top: 12px;
-  border-color: rgba(224, 18, 26, 0.45);
+  border-color: rgba(255, 95, 87, 0.5);
   color: #ff9a9d;
 }
 
@@ -1217,7 +1235,7 @@ code {
 }
 
 .player-overlay[data-state="audio"] .overlay-kicker {
-  color: var(--amber);
+  color: var(--warning);
 }
 
 .overlay-title {
@@ -1260,7 +1278,7 @@ code {
   gap: 8px;
   min-height: 44px;
   padding: 6px 14px;
-  border: 1px solid var(--amber);
+  border: 1px solid var(--warning);
   border-radius: 999px;
   background: rgba(20, 20, 23, 0.92);
   color: var(--text);
@@ -1271,7 +1289,7 @@ code {
 }
 
 .nw-sound-badge:hover:not(:disabled) {
-  background: rgba(246, 185, 0, 0.16);
+  background: rgba(255, 138, 48, 0.16);
 }
 
 .nw-sound-badge[aria-busy="true"] {
@@ -1283,8 +1301,8 @@ code {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--amber);
-  box-shadow: 0 0 8px rgba(246, 185, 0, 0.8);
+  background: var(--warning);
+  box-shadow: 0 0 8px rgba(255, 138, 48, 0.8);
 }
 
 /* ---- layout breakpoints ---- */
@@ -1514,6 +1532,6 @@ code {
 /* A dropped file can also target one of the numbered rows directly. */
 .file-row.is-dragover {
   border-color: var(--accent);
-  background: rgba(224, 18, 26, 0.06);
+  background: rgba(35, 148, 216, 0.08);
 }
 

@@ -225,11 +225,11 @@ test('a 512 maskable icon is present and inside the safe circle', () => {
   // image, so a blank regeneration must still fail here.
   //
   // The joystick's white shaft is a small part of the art: the current maskable
-  // icon measures 1.14 % white, 4.81 % red ball, 5.91 % base slab and 2.41 %
+  // icon measures 1.14 % white, 4.81 % gold ball, 5.91 % base slab and 2.41 %
   // rim. The bounds sit well below those numbers and an all-background image
   // still fails every one of them.
   const INK = [0xf4, 0xf4, 0xf6].join();
-  const ACCENT = [0xff, 0x2a, 0x32].join();
+  const ACCENT = [0xf0, 0xb2, 0x1a].join();
   const BASE = [0x1d, 0x1d, 0x25].join();
   const RIM = [0x3a, 0x3a, 0x48].join();
   let inkPixels = 0;
@@ -264,7 +264,7 @@ test('a 512 maskable icon is present and inside the safe circle', () => {
   );
   assert.ok(
     accentPixels > total * 0.015,
-    `${maskable[0].src}: only ${accentPixels} of ${total} pixels are the red ball`,
+    `${maskable[0].src}: only ${accentPixels} of ${total} pixels are the gold ball`,
   );
   assert.ok(
     basePixels > total * 0.02,
@@ -307,7 +307,7 @@ test('the Apple touch icon is square and opaque', () => {
     );
   }
 
-  // The mark itself must be there: background, shaft white, red ball, base and
+  // The mark itself must be there: background, shaft white, gold ball, base and
   // rim in one image.
   const colours = new Set();
   for (let y = 0; y < image.height; y += 1) {
@@ -318,7 +318,7 @@ test('the Apple touch icon is square and opaque', () => {
   for (const [name, rgb] of [
     ['background', BACKGROUND],
     ['white', [0xf4, 0xf4, 0xf6]],
-    ['red', [0xff, 0x2a, 0x32]],
+    ['gold', [0xf0, 0xb2, 0x1a]],
     ['base', [0x1d, 0x1d, 0x25]],
     ['rim', [0x3a, 0x3a, 0x48]],
   ]) {
@@ -363,7 +363,7 @@ test('icon.svg is the vector source of the mark', () => {
   assert.match(svg, /<svg[^>]*viewBox="0 0 512 512"/);
   assert.match(svg, /fill="#050506"/, 'missing the background colour');
   assert.match(svg, /fill="#f4f4f6"/, 'missing the white shaft');
-  assert.match(svg, /fill="#ff2a32"/, 'missing the red ball');
+  assert.match(svg, /fill="#f0b21a"/, 'missing the gold ball');
   assert.match(svg, /fill="#1d1d25"/, 'missing the base slab');
   assert.match(svg, /fill="#3a3a48"/, 'missing the base rim');
   // No fonts, no embedded rasters, no gradients: the mark stays flat shapes.
